@@ -1,6 +1,10 @@
 package com.mushaf.android.ui
 
+import android.app.Activity
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,19 +70,25 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.mushaf.android.audio.RecitationController
 import com.mushaf.android.data.PageImages
 import com.mushaf.shared.MushafSdk
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.min
@@ -86,8 +97,9 @@ import kotlin.math.min
 data class DebugFlip(val dir: Int, val progress: Float)
 
 /**
- * The muṣḥaf as a book: one page in portrait, an open two-page spread when the screen is wide.
- * Pages turn like an Arabic book — drag right to go forward — and curl like paper as they turn.
+ * The muṣḥaf as a book, full screen: one page in portrait, an open two-page spread when the screen
+ * is wide. Pages turn like an Arabic book — drag right to go forward — and curl like paper. A tap
+ * shows or hides the controls; a long press selects an āyah.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,9 +121,16 @@ fun BookScreen(
     val progress = remember { Animatable(debugFlip?.progress ?: 0f) }    // 0…1 through the turn
     var tilt by remember { mutableFloatStateOf(0.12f) }                  // + top corner leads
     var animating by remember { mutableStateOf(false) }
+    // While the finger is down (and until the finishing animation takes over) the page follows
+    // this value directly; the Animatable only runs the finish, so the two can never race.
+    var manual by remember { mutableStateOf(false) }
+    var dragProgress by remember { mutableFloatStateOf(0f) }
     var selected by remember { mutableStateOf(startSelection) }
     var bookmarkVersion by remember { mutableIntStateOf(0) }
     var container by remember { mutableStateOf(IntSize(1080, 1920)) }
+    var chrome by remember { mutableStateOf(true) }                      // bars and controls shown
+    val paper by PageImages.paper.collectAsState()
+    val paperColor = Color(paper)
 
     val playing by recitation.playing.collectAsState()
     val paused by recitation.isPaused.collectAsState()
@@ -129,15 +148,18 @@ fun BookScreen(
     val pageSize = with(density) { DpSize(pageWidthPx.toDp(), (pageWidthPx / PAGE_ASPECT).toDp()) }
     val travel = pageWidthPx * (if (spread) 1.6f else 1f)   // finger travel for a full turn
 
-    fun finish(target: Float) {
+    /** Animate the turn from [from] to [target] (1 = done, 0 = fall back), then settle the page. */
+    fun finish(target: Float, from: Float) {
         if (turnDir == 0) return
         animating = true
         val dir = turnDir
-        val from = current
+        val start = current
         val by = step
         scope.launch {
+            progress.snapTo(from)
+            manual = false
             progress.animateTo(target, spring(dampingRatio = 0.86f, stiffness = 150f))
-            if (target == 1f) page = from + dir * by
+            if (target == 1f) page = start + dir * by
             turnDir = 0
             progress.snapTo(0f)
             animating = false
@@ -150,7 +172,7 @@ fun BookScreen(
         val dir = if (dx > 0) 1 else if (dx < 0) -1 else 0
         if (dir == 0 || !(if (dir == 1) canNext else canPrev)) {
             turnDir = 0
-            scope.launch { progress.snapTo(0f) }
+            dragProgress = 0f
             return
         }
         if (turnDir != dir) {
@@ -159,12 +181,18 @@ fun BookScreen(
             // Grab near the top and the top corner leads; near the bottom, the bottom corner does.
             tilt = (0.5f - (grabY / container.height).coerceIn(0f, 1f)) * 0.3f
         }
-        scope.launch { progress.snapTo((abs(dx) / travel).coerceIn(0f, 1f)) }
+        manual = true
+        dragProgress = (abs(dx) / travel).coerceIn(0f, 1f)
     }
 
-    /** Let go: finish the turn past a third of the way, otherwise let the page fall back. */
-    fun release() {
-        if (!animating && turnDir != 0) finish(if (progress.value > 0.33f) 1f else 0f)
+    /**
+     * Let go: finish the turn if it's a third of the way over, or if it was flicked in the turn's
+     * direction (velocity in px/s); otherwise let the page fall back.
+     */
+    fun release(velocityX: Float) {
+        if (animating || turnDir == 0) { manual = false; return }
+        val flicked = velocityX * turnDir > 900f
+        finish(if (dragProgress > 0.33f || flicked) 1f else 0f, dragProgress)
     }
 
     fun turn(delta: Int) {
@@ -172,10 +200,7 @@ fun BookScreen(
         selected = null
         tilt = 0.12f
         turnDir = delta
-        scope.launch {
-            progress.snapTo(0f)
-            finish(1f)
-        }
+        finish(1f, 0f)
     }
 
     val followNow by rememberUpdatedState(::follow)
@@ -206,9 +231,10 @@ fun BookScreen(
                 sdk, n, pageSize, selected,
                 playing?.let { AyahRef(it.surah, it.ayah, it.page) },
                 onSelect = { selected = it },
+                onTap = { chrome = !chrome },
             )
         } else {
-            Box(Modifier.requiredSize(pageSize).background(Color(0xFFF5F5F5)))
+            Box(Modifier.requiredSize(pageSize).background(paperColor))
         }
     }
 
@@ -216,48 +242,49 @@ fun BookScreen(
     fun mirrored(content: @Composable () -> Unit) =
         Box(Modifier.graphicsLayer { scaleX = -1f }) { content() }
 
+    // Full-screen reading: the system bars hide with the controls; swiping from an edge or tapping
+    // the page brings them back.
+    val view = LocalView.current
+    DisposableEffect(chrome) {
+        (view.context as? Activity)?.window?.let { window ->
+            WindowCompat.getInsetsController(window, view).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                isAppearanceLightStatusBars = true
+                if (chrome) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {}
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            (view.context as? Activity)?.window?.let {
+                WindowCompat.getInsetsController(it, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(2500)        // show the controls briefly on opening, then give the page the screen
+        chrome = false
+    }
+
     Rtl {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text(pageLabel, style = MaterialTheme.typography.titleMedium) },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
-                    },
-                    actions = {
-                        if (playing == null) {
-                            IconButton(onClick = {
-                                sdk.ayahsByPage(current).firstOrNull()?.let { recitation.play(it.surah, it.number) }
-                            }) { Icon(Icons.Filled.PlayArrow, "استمع من أول الصفحة") }
-                        }
-                        IconButton(onClick = { sdk.toggleBookmark(current, 0, 0); bookmarkVersion++ }) {
-                            Icon(if (pageMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, "علامة الصفحة")
-                        }
-                        RecitationMenu(recitation)
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
-                )
-            },
-            bottomBar = {
-                if (playing != null) MiniPlayer(sdk, recitation, paused)
-            },
-        ) { padding ->
+        Box(Modifier.fillMaxSize().background(paperColor)) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(padding)
-                    .background(Color(0xFFF2EFE6))
                     .clipToBounds()
                     .onSizeChanged { container = it }
                     .pointerInput(Unit) {
                         var dx = 0f
                         var grabY = 0f
+                        val velocity = VelocityTracker()
                         detectHorizontalDragGestures(
-                            onDragStart = { dx = 0f; grabY = it.y },
-                            onDragEnd = { releaseNow() },
-                            onDragCancel = { releaseNow() },
+                            onDragStart = { dx = 0f; grabY = it.y; velocity.resetTracking() },
+                            onDragEnd = { releaseNow(velocity.calculateVelocity().x) },
+                            onDragCancel = { releaseNow(0f) },
                         ) { change, amount ->
                             change.consume()
+                            velocity.addPosition(change.uptimeMillis, change.position)
                             dx += amount
                             followNow(dx, grabY)
                         }
@@ -266,7 +293,7 @@ fun BookScreen(
             ) {
                 Ltr {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val p = progress.value
+                        val p = if (manual) dragProgress else progress.value
                         if (spread) {
                             // During a turn, the slot the leaf lifts off already shows what lies beneath.
                             val left = if (turnDir == 1) current + 3 else current + 1
@@ -302,23 +329,49 @@ fun BookScreen(
                             pageOrPaper(if (turnDir == 1) current + 1 else current)
                             if (turnDir == 1) {
                                 CurlingLeaf(p, tilt, pageSize, front = { pageOrPaper(current) }, back = {
-                                    Box(Modifier.requiredSize(pageSize).background(Color(0xFFF5F5F5)))
+                                    Box(Modifier.requiredSize(pageSize).background(paperColor))
                                 }, modifier = Modifier.offset(x = pageSize.width / 2))
                             } else if (turnDir == -1) {
                                 CurlingLeaf(1f - p, tilt, pageSize, front = { pageOrPaper(current - 1) }, back = {
-                                    Box(Modifier.requiredSize(pageSize).background(Color(0xFFF5F5F5)))
+                                    Box(Modifier.requiredSize(pageSize).background(paperColor))
                                 }, modifier = Modifier.offset(x = pageSize.width / 2))
                             }
                         }
                     }
                 }
-                error?.let { message ->
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        tonalElevation = 4.dp,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp).clickable { recitation.clearError() },
-                    ) { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
-                }
+            }
+
+            // Controls float over the page, so showing them never resizes it.
+            AnimatedVisibility(chrome, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+                TopAppBar(
+                    title = { Text(pageLabel, style = MaterialTheme.typography.titleMedium) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
+                    },
+                    actions = {
+                        if (playing == null) {
+                            IconButton(onClick = {
+                                sdk.ayahsByPage(current).firstOrNull()?.let { recitation.play(it.surah, it.number) }
+                            }) { Icon(Icons.Filled.PlayArrow, "استمع من أول الصفحة") }
+                        }
+                        IconButton(onClick = { sdk.toggleBookmark(current, 0, 0); bookmarkVersion++ }) {
+                            Icon(if (pageMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, "علامة الصفحة")
+                        }
+                        RecitationMenu(recitation)
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White.copy(alpha = 0.94f)),
+                )
+            }
+            AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+                MiniPlayer(sdk, recitation, paused)
+            }
+            error?.let { message ->
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp).navigationBarsPadding()
+                        .clickable { recitation.clearError() },
+                ) { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
             }
         }
 

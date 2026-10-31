@@ -20,9 +20,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.DpSize
 import com.mushaf.android.data.PageImages
 import com.mushaf.shared.MushafSdk
@@ -31,7 +33,7 @@ import com.mushaf.shared.domain.GlyphBox
 private val Playing = Color(0x3822A04B)   // the āyah being recited
 private val Selected = Color(0x47FFD54F)  // the tapped āyah
 
-/** One muṣḥaf page: its HD image, the recited/tapped āyah highlighted, tap to select an āyah. */
+/** One muṣḥaf page: its HD image and the recited/selected āyah highlighted. Long-press selects an āyah. */
 @Composable
 fun MushafPage(
     sdk: MushafSdk,
@@ -40,6 +42,7 @@ fun MushafPage(
     selected: AyahRef?,
     playing: AyahRef?,
     onSelect: (AyahRef?) -> Unit,
+    onTap: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val version by PageImages.version.collectAsState()
@@ -47,17 +50,24 @@ fun MushafPage(
     LaunchedEffect(page) { PageImages.want(context, page) }
     val boxes = remember(page) { sdk.glyphsForPage(page) }
     val select by rememberUpdatedState(onSelect)
+    val tap by rememberUpdatedState(onTap)
+    val haptics = LocalHapticFeedback.current
+    val paper by PageImages.paper.collectAsState()
 
     Box(
         Modifier
             .requiredSize(size)
-            .background(Color(0xFFFAFAFA))
+            .background(Color(paper))
             .pointerInput(page) {
-                detectTapGestures { tap ->
-                    val scale = this.size.width / GlyphBox.REF_WIDTH.toFloat()
-                    val hit = boxes.firstOrNull { rectOf(it, scale).contains(tap) }
-                    select(hit?.let { AyahRef(it.surah, it.ayah, page) })
-                }
+                detectTapGestures(
+                    onTap = { tap() },                        // show / hide the reading controls
+                    onLongPress = { at ->                     // select the āyah under the finger
+                        val scale = this.size.width / GlyphBox.REF_WIDTH.toFloat()
+                        val hit = boxes.firstOrNull { rectOf(it, scale).contains(at) } ?: return@detectTapGestures
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        select(AyahRef(hit.surah, hit.ayah, page))
+                    },
+                )
             },
     ) {
         if (image != null) {

@@ -36,6 +36,10 @@ object PageImages {
     /** Bumps whenever a page finishes loading, so pages waiting for it redraw. */
     val version: StateFlow<Int> = _version
 
+    private val _paper = MutableStateFlow(0xFFFEFDFA.toInt())
+    /** The pages' paper colour (ARGB), sampled from an image corner — fills the screen around a page. */
+    val paper: StateFlow<Int> = _paper
+
     fun get(page: Int): ImageBitmap? = memory.get(page)
 
     fun want(context: Context, page: Int) {
@@ -69,6 +73,8 @@ object PageImages {
             inSampleSize = 2
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        return requireNotNull(BitmapFactory.decodeFile(file.path, options)).asImageBitmap()
+        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path, options))
+        _paper.value = bitmap.getPixel(6, 6)
+        return bitmap.asImageBitmap()
     }
 }
