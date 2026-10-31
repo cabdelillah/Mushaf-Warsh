@@ -20,6 +20,10 @@ targets:
   MushafiOS:
     type: application
     platform: iOS
+    info:
+      path: iOS-Info.plist
+      properties:
+        UIBackgroundModes: [audio]   # keep reciting with the screen locked
     sources:
       - Shared
       - Resources

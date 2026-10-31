@@ -48,8 +48,8 @@ Not used: MP3Quran read 134 (Muḥammad Sāyid) is labelled Warsh but its timing
 1. ✅ Reciter catalog + queue logic + native tests.
 2. ✅ Swift player: play from a tapped āyah or the page, playing āyah highlighted in green, the
    book turns the page itself; per-āyah and per-sūrah-with-timings reciters.
-3. Repeat modes in the UI (queue already supports them), Now Playing / media keys / lock screen.
-   (Basic toolbar controls and reciter picker are in.)
+3. ✅ Repeat menu (how far: Qur'an / sūrah / page; each āyah ×1–10; whole passage ×1–5 or
+   nonstop), Now Playing + media keys; iOS background audio declared (iOS not yet run).
 4. Disk cache and per-sūrah downloads.
 5. Android: Media3/ExoPlayer with a media session.
 

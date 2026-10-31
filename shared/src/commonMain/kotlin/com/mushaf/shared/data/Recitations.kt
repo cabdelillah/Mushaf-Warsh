@@ -37,7 +37,8 @@ class RecitationPlanner(private val repository: QuranRepository) {
 
     /**
      * The āyāt to recite starting at [surah]:[ayah], in order, each repeated [repeatEach] times:
-     * to the end of the Qur'an ([PlayScope.CONTINUOUS]), the sūrah, or the page it sits on.
+     * to the end of the Qur'an ([PlayScope.CONTINUOUS]), the sūrah, or the page it sits on — and
+     * the whole passage played [rounds] times (for memorization).
      */
     fun playlist(
         surah: Int,
@@ -45,6 +46,7 @@ class RecitationPlanner(private val repository: QuranRepository) {
         scope: PlayScope,
         reciter: Reciter,
         repeatEach: Int = 1,
+        rounds: Int = 1,
     ): List<RecitationItem> {
         val ayahs: List<Ayah> = when (scope) {
             PlayScope.SURAH -> repository.ayahs(surah).filter { it.number >= ayah }
@@ -57,9 +59,10 @@ class RecitationPlanner(private val repository: QuranRepository) {
             }
         }
         val times = repeatEach.coerceAtLeast(1)
-        return ayahs.flatMap { a ->
+        val once = ayahs.flatMap { a ->
             List(times) { RecitationItem(a.surah, a.number, a.page, reciter.url(a.surah, a.number)) }
         }
+        return List(rounds.coerceAtLeast(1)) { once }.flatten()
     }
 
     private companion object {

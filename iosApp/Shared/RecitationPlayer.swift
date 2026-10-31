@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import Shared
 
 /// Plays a recitation āyah by āyah. The shared core decides *what* to play (`MushafSdk.playlist`);
@@ -9,6 +10,9 @@ import Shared
 ///  - **one file per āyah:** `AVQueuePlayer`, always keeping the next āyah loaded so there's no gap;
 ///  - **one file per sūrah + timings** (e.g. al-Qazābrī): plays the sūrah file and moves to the
 ///    next āyah when playback passes the current one's end time.
+///
+/// Repeat settings (how far, each āyah ×N, the whole passage ×N or nonstop) are remembered, and it
+/// reports itself to Now Playing so media keys, Control Center and the lock screen control it.
 @MainActor
 final class RecitationPlayer: ObservableObject {
     struct Playing: Equatable {
@@ -20,8 +24,14 @@ final class RecitationPlayer: ObservableObject {
     @Published private(set) var isPaused = false
     @Published private(set) var error: String?
     @Published private(set) var reciterId: String
+    @Published private(set) var scopeIndex: Int      // index into `scopes`
+    @Published private(set) var repeatEach: Int      // each āyah N times
+    @Published private(set) var rounds: Int          // whole passage N times; 0 = nonstop
 
     let reciters: [Reciter]
+    /// How far a recitation runs: to the end of the Qur'an, the sūrah, or the page.
+    let scopes: [PlayScope] = [.continuous, .surah, .page]
+    var isRepeating: Bool { repeatEach > 1 || rounds != 1 }
 
     private let sdk: MushafSdk
     private let player = AVQueuePlayer()
@@ -39,18 +49,29 @@ final class RecitationPlayer: ObservableObject {
     private var timings: [String: [Int32: Span]] = [:]           // "reciter/surah" → āyah → span
     private var loadedSurah: Int32?
     private var timedItem: AVPlayerItem?
+    private var seeking = false   // while jumping, the clock still reads the old position
 
     private var observers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
     private var timeObserver: Any?
 
+    private var surahNames: [Int32: String] = [:]
+
     private static let reciterKey = "reciterId"
+    private static let scopeKey = "recitationScope"
+    private static let repeatEachKey = "recitationRepeatEach"
+    private static let roundsKey = "recitationRounds"
 
     init(sdk: MushafSdk) {
         self.sdk = sdk
         reciters = sdk.reciters()
         let saved = UserDefaults.standard.string(forKey: Self.reciterKey)
         reciterId = reciters.contains { $0.id == saved } ? saved! : (reciters.first?.id ?? "")
+        let defaults = UserDefaults.standard
+        scopeIndex = min(max(defaults.integer(forKey: Self.scopeKey), 0), 2)
+        repeatEach = max(defaults.integer(forKey: Self.repeatEachKey), 1)
+        rounds = defaults.object(forKey: Self.roundsKey) == nil ? 1 : max(defaults.integer(forKey: Self.roundsKey), 0)
+        surahNames = Dictionary(sdk.surahs().map { ($0.number, $0.nameArabic) }, uniquingKeysWith: { a, _ in a })
 
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
@@ -72,26 +93,53 @@ final class RecitationPlayer: ObservableObject {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
         }
+        installRemoteCommands()
     }
 
     var reciter: Reciter? { reciters.first { $0.id == reciterId } }
 
     // MARK: Control
 
-    /// Start reciting at `ref` and carry on per `scope` (default: to the end of the Qur'an).
-    func play(from ref: AyahRef, scope: PlayScope = .continuous, repeatEach: Int = 1) {
+    /// Start reciting at `ref`, using the current repeat settings.
+    func play(from ref: AyahRef) {
         active = reciter
-        items = sdk.playlist(surah: ref.surah, ayah: ref.ayah, scope: scope,
-                             reciterId: reciterId, repeatEach: Int32(repeatEach))
+        // A nonstop loop needs only one round in the list; the end wraps back to the start.
+        items = sdk.playlist(surah: ref.surah, ayah: ref.ayah, scope: scopes[scopeIndex],
+                             reciterId: reciterId, repeatEach: Int32(repeatEach),
+                             rounds: Int32(max(rounds, 1)))
         index = 0
         error = nil
         startAtIndex()
     }
 
+    func pause() {
+        guard playing != nil, !isPaused else { return }
+        player.pause()
+        isPaused = true
+        updateNowPlaying()
+    }
+
+    func resume() {
+        guard playing != nil, isPaused else { return }
+        player.play()
+        isPaused = false
+        updateNowPlaying()
+    }
+
     func togglePause() {
-        guard playing != nil else { return }
-        if isPaused { player.play() } else { player.pause() }
-        isPaused.toggle()
+        if isPaused { resume() } else { pause() }
+    }
+
+    func setScope(_ i: Int) { update(&scopeIndex, to: min(max(i, 0), 2), key: Self.scopeKey) }
+    func setRepeatEach(_ n: Int) { update(&repeatEach, to: max(n, 1), key: Self.repeatEachKey) }
+    func setRounds(_ n: Int) { update(&rounds, to: max(n, 0), key: Self.roundsKey) }
+
+    /// Save a repeat setting; if reciting, carry on from the same āyah with the new setting.
+    private func update(_ value: inout Int, to new: Int, key: String) {
+        guard value != new else { return }
+        value = new
+        UserDefaults.standard.set(new, forKey: key)
+        if let current = playing { play(from: current.ref) }
     }
 
     func next() {
@@ -109,6 +157,10 @@ final class RecitationPlayer: ObservableObject {
     func clearError() { error = nil }
 
     func stop() {
+        seeking = false
+        #if DEBUG
+        if playing != nil { NSLog("[recitation] stop") }
+        #endif
         startToken += 1
         player.removeAllItems()
         items = []
@@ -118,6 +170,7 @@ final class RecitationPlayer: ObservableObject {
         index = 0
         playing = nil
         isPaused = false
+        updateNowPlaying()
     }
 
     /// Switch reciter; if something is playing, carry on from the same āyah in the new voice.
@@ -150,7 +203,9 @@ final class RecitationPlayer: ObservableObject {
 
     private func startTimed(_ reciter: Reciter, token: Int) {
         let it = items[index]
+        seeking = true
         Task {
+            defer { if token == startToken { seeking = false } }
             let span = await self.span(reciter, surah: it.surah, ayah: it.ayah)
             guard token == startToken else { return }          // superseded by a newer start
             guard let span else { fail(); return }
@@ -188,7 +243,7 @@ final class RecitationPlayer: ObservableObject {
         if item === timedItem { surahFileEnded(); return }
         guard let i = queued.removeValue(forKey: ObjectIdentifier(item)), i == index else { return }
         index += 1
-        guard index < items.count else { stop(); return }
+        guard index < items.count else { reachedEnd(); return }
         enqueue(index + 1)   // AVQueuePlayer has already moved on; keep one āyah ahead
         publish()
     }
@@ -211,14 +266,14 @@ final class RecitationPlayer: ObservableObject {
 
     /// Move on once playback passes the current āyah's end time.
     private func tick(_ time: CMTime) {
-        guard let reciter = active, reciter.isTimed, !isPaused, playing != nil,
+        guard let reciter = active, reciter.isTimed, !isPaused, !seeking, playing != nil,
               index < items.count, let surah = loadedSurah else { return }
         let it = items[index]
         guard it.surah == surah, let span = timings[key(reciter, surah)]?[it.ayah],
               Int(time.seconds * 1000) >= span.end else { return }
         let finished = it
         index += 1
-        guard index < items.count else { stop(); return }
+        guard index < items.count else { reachedEnd(); return }
         let next = items[index]
         if next.surah == finished.surah && next.ayah == finished.ayah + 1 {
             publish()          // the recitation simply carries on in the same file
@@ -230,9 +285,19 @@ final class RecitationPlayer: ObservableObject {
     /// The sūrah file ran out: continue with the next sūrah in the playlist, or stop.
     private func surahFileEnded() {
         guard let surah = loadedSurah, index < items.count else { stop(); return }
-        guard let n = items[index...].firstIndex(where: { $0.surah != surah }) else { stop(); return }
+        guard let n = items[index...].firstIndex(where: { $0.surah != surah }) else { reachedEnd(); return }
         index = n
         startAtIndex()
+    }
+
+    /// The passage is over: go round again if repeating nonstop, otherwise stop.
+    private func reachedEnd() {
+        if rounds == 0, !items.isEmpty {
+            index = 0
+            startAtIndex()
+        } else {
+            stop()
+        }
     }
 
     // MARK: Shared
@@ -250,8 +315,51 @@ final class RecitationPlayer: ObservableObject {
     private func publish() {
         let it = items[index]
         playing = Playing(ref: AyahRef(surah: it.surah, ayah: it.ayah, page: it.page), page: Int(it.page))
+        updateNowPlaying()
         #if DEBUG
         NSLog("[recitation] %@", "\(it.surah):\(it.ayah) p\(it.page) \(it.url)")
         #endif
+    }
+
+    // MARK: Now Playing and media keys
+
+    /// Tell the system what's playing, so Control Center / the lock screen show it and the media
+    /// keys (play-pause, next, previous) route here.
+    private func updateNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let now = playing else {
+            center.nowPlayingInfo = nil
+            #if os(macOS)
+            center.playbackState = .stopped
+            #endif
+            return
+        }
+        center.nowPlayingInfo = [
+            MPMediaItemPropertyTitle: "سورة \(surahNames[now.ref.surah] ?? "") — الآية \(arabicIndic(Int(now.ref.ayah)))",
+            MPMediaItemPropertyArtist: reciter?.nameArabic ?? "",
+            MPMediaItemPropertyAlbumTitle: "مصحف ورش",
+            MPNowPlayingInfoPropertyPlaybackRate: isPaused ? 0.0 : 1.0,
+        ]
+        #if os(macOS)
+        center.playbackState = isPaused ? .paused : .playing
+        #endif
+    }
+
+    private func installRemoteCommands() {
+        let commands = MPRemoteCommandCenter.shared()
+        func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (RecitationPlayer) -> Void) {
+            command.isEnabled = true
+            command.addTarget { [weak self] _ in
+                guard let self else { return .commandFailed }
+                Task { @MainActor in action(self) }
+                return .success
+            }
+        }
+        on(commands.playCommand) { $0.resume() }
+        on(commands.pauseCommand) { $0.pause() }
+        on(commands.togglePlayPauseCommand) { $0.togglePause() }
+        on(commands.nextTrackCommand) { $0.next() }
+        on(commands.previousTrackCommand) { $0.previous() }
+        on(commands.stopCommand) { $0.stop() }
     }
 }

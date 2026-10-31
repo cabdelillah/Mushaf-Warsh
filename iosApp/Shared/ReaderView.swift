@@ -311,6 +311,30 @@ struct BookView: View {
             Image(systemName: "person.wave.2")
         }
         .help(player.reciter?.nameArabic ?? "القارئ")
+        Menu {
+            Picker("المدى", selection: Binding(get: { player.scopeIndex }, set: { player.setScope($0) })) {
+                Text("حتى نهاية المصحف").tag(0)
+                Text("السورة فقط").tag(1)
+                Text("الصفحة فقط").tag(2)
+            }
+            Picker("تكرار كل آية", selection: Binding(get: { player.repeatEach }, set: { player.setRepeatEach($0) })) {
+                ForEach([1, 2, 3, 5, 7, 10], id: \.self) { n in Text(timesLabel(n)).tag(n) }
+            }
+            Picker("تكرار المقطع", selection: Binding(get: { player.rounds }, set: { player.setRounds($0) })) {
+                ForEach([1, 2, 3, 5, 0], id: \.self) { n in Text(n == 0 ? "بلا توقف" : timesLabel(n)).tag(n) }
+            }
+        } label: {
+            Image(systemName: player.isRepeating ? "repeat.circle.fill" : "repeat")
+        }
+        .help("التكرار والمدى")
+    }
+
+    private func timesLabel(_ n: Int) -> String {
+        switch n {
+        case 1: return "مرة واحدة"
+        case 2: return "مرتان"
+        default: return "\(arabicIndic(n)) مرات"
+        }
     }
 
     @ViewBuilder

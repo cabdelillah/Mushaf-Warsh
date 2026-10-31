@@ -57,6 +57,12 @@ class RecitationPlannerTest {
     }
 
     @Test
+    fun roundsReplayTheWholePassage() {
+        assertEquals(listOf("2:3", "2:3", "2:4", "2:4", "2:3", "2:3", "2:4", "2:4"),
+            keys(planner.playlist(2, 3, PlayScope.SURAH, reciter, repeatEach = 2, rounds = 2)))
+    }
+
+    @Test
     fun timedRecitersStreamTheSurahFileAndKnowTheirTimingFeed() {
         val qazabri = Reciters.byId("qazabri-warsh")
         assertTrue(qazabri.isTimed)

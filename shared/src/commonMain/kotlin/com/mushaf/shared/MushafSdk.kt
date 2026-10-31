@@ -41,9 +41,14 @@ class MushafSdk(
     /** Available Warsh reciters (dev-only sources; see docs/roadmap.md). */
     fun reciters(): List<Reciter> = Reciters.all
 
-    /** What to recite from [surah]:[ayah] for [scope], streamed from the reciter with [reciterId]. */
-    fun playlist(surah: Int, ayah: Int, scope: PlayScope, reciterId: String, repeatEach: Int): List<RecitationItem> =
-        recitationPlanner.playlist(surah, ayah, scope, Reciters.byId(reciterId), repeatEach)
+    /**
+     * What to recite from [surah]:[ayah] for [scope], streamed from the reciter with [reciterId]:
+     * each āyah [repeatEach] times, the whole passage [rounds] times.
+     */
+    fun playlist(
+        surah: Int, ayah: Int, scope: PlayScope, reciterId: String, repeatEach: Int, rounds: Int,
+    ): List<RecitationItem> =
+        recitationPlanner.playlist(surah, ayah, scope, Reciters.byId(reciterId), repeatEach, rounds)
 
     /** Saved places, newest first. A page bookmark has `surah == ayah == 0`. */
     fun bookmarks(): List<Bookmark> = bookmarkRepository.all()
