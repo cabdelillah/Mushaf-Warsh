@@ -1,0 +1,82 @@
+# Roadmap
+
+What's built: the shared Kotlin core (Warsh text, pages, glyph boxes, mutūn, bookmarks), the
+SwiftUI reader (two-page spread, paper page-curl, tap-to-select āyah with side panel, bookmarks),
+and an Android app showing the sūrah list. Next, in order:
+
+## 1. Audio — recitation with the āyah highlighted as it plays
+
+### Sources (found in the original app; all verified)
+| Reciter (Warsh ʿan Nāfiʿ) | Files | Size |
+|---|---|---|
+| Maḥmūd Khalīl al-Ḥuṣarī | `raw.githubusercontent.com/brmhmh/alhosary-warsh/master/SSSAAA.mp3` | ~1.2 GB |
+| ʿAbd al-Bāsiṭ ʿAbd al-Ṣamad | `raw.githubusercontent.com/brmhmh/abd-albasset-warsh/master/SSSAAA.mp3` | ~1.9 GB |
+| al-ʿUyūn al-Kūshī | `raw.githubusercontent.com/Iden09000/Laayoun_lkouchi/master/SSSAAA.mp3` | ~0.8 GB |
+| Ibrāhīm al-Dawsarī | `everyayah.com/data/warsh/warsh_ibrahim_aldosary_128kbps/SSSAAA.mp3` | — |
+| ʿUmar al-Qazābrī | `cdn.mp3quran.net/audio/omar-kazabri/r1/SSS.mp3` + MP3Quran timings (read 80) | per sūrah |
+| Yāsīn al-Jazāʾirī | `cdn.mp3quran.net/audio/yassen-jazairi/r1/SSS.mp3` + MP3Quran timings (read 14) | per sūrah |
+
+The last two are **one file per sūrah**; MP3Quran's `ayat_timing` API gives each āyah's start/end
+(ms) in Warsh numbering matching our text, so the player follows āyāt by playback time.
+Not used: MP3Quran read 134 (Muḥammad Sāyid) is labelled Warsh but its timings are Ḥafṣ-numbered.
+
+- **One MP3 per āyah**, `SSSAAA` = sūrah + āyah, zero-padded (`002006.mp3` = al-Baqarah 6).
+- **Numbering is Warsh and matches our text exactly** (al-Fātiḥah 7, al-Baqarah 285, al-Nās 6;
+  no extra files). Audio file *n* is āyah *n*, so highlighting needs no mapping.
+- `001001` (10.8 s) includes the istiʿādha/Basmala before āyah 1. To check per reciter: whether
+  each sūrah's first file carries its Basmala (al-Tawbah has none).
+- **Licensing:** none of these repositories has a licence. Same stance as the HD pages: stream for
+  local testing only; before release, license a reciter or self-host permitted audio
+  (track alongside the KFGQPC request). `raw.githubusercontent.com` is not a CDN either — expect
+  rate limits; a release build needs its own hosting.
+
+### Design
+- **Shared (Kotlin):** a reciter catalog (id, name, URL pattern) and a pure recitation *queue*:
+  from a starting āyah, produce the ordered āyāt to play for a mode — continuous, this sūrah,
+  this page, or a range with repeat (āyah ×N, range ×N for memorization) — plus each āyah's page
+  so the reader can follow. No playback code here; fully unit-testable.
+- **Apple playback (Swift):** `AVQueuePlayer` fed from the queue, preloading the next āyah so
+  there's no gap between files; audio session for playback (iOS background audio); Now Playing
+  info and media keys / lock screen / Control Center.
+- **In the reader:** "▶ listen from here" in the āyah panel; a compact player in the book
+  toolbar (play/pause, previous/next āyah, reciter, repeat); the playing āyah highlighted in its
+  own colour; the book **turns the page by itself** (with the curl) when recitation moves on.
+  Chosen reciter and repeat mode remembered (user database).
+- **Caching:** stream first; keep played files on disk; later, "download this sūrah" for offline.
+
+### Milestones
+1. ✅ Reciter catalog + queue logic + native tests.
+2. ✅ Swift player: play from a tapped āyah or the page, playing āyah highlighted in green, the
+   book turns the page itself; per-āyah and per-sūrah-with-timings reciters.
+3. Repeat modes in the UI (queue already supports them), Now Playing / media keys / lock screen.
+   (Basic toolbar controls and reciter picker are in.)
+4. Disk cache and per-sūrah downloads.
+5. Android: Media3/ExoPlayer with a media session.
+
+## 2. Tafsīr in the side panel
+- Seven tafsīr files found on the original app's second public bucket
+  (`pub-44e3…r2.dev/<name>.json`): al-Saʿdī, al-Jalālayn, Ibn Kathīr, al-Ṭabarī, al-Qurṭubī,
+  al-Baghawī, al-Wasīṭ (Ṭanṭāwī). JSON arrays of `{surah, aya, tafsir}`.
+- They use **Ḥafṣ numbering** (6,236 entries; some 6,335 with Basmala entries), so they need a
+  **Warsh → Ḥafṣ āyah mapping** first. Build it from the original app's own tables (`quran` is
+  Ḥafṣ-numbered, `arabic_text` is Warsh) or from a published qirāʾāt concordance; unit-test the
+  known split/merge points.
+- Store per-tafsīr tables in the content DB; panel gets a tafsīr picker. Dev-only like the rest.
+
+## 3. Reading position and search
+- Resume where you left off; "continue reading" on the home screen.
+- Arabic text search (the original data has an undiacritized `arabic_text` column for this):
+  results open the book at the āyah, selected.
+
+## 4. Prayer times and reminders
+- Adhan calculation in shared Kotlin, device location and local notifications per platform.
+
+## 5. Platform parity and polish
+- iOS: build and run (iOS 17 minimum; the Simulator here needs a CoreSimulator update).
+- Android: the book reader, bookmarks and audio (currently only the sūrah list).
+- Night reading (dimmed/sepia pages), page-turn tuning, accessibility.
+
+## 6. Release readiness
+- Replace every dev-only source with licensed or self-hosted content: page images, Warsh font,
+  Warsh text, audio, tafsīr. Pursue the KFGQPC request and reciter permissions in parallel.
+- Remove the original app's storage URLs from the code (`ReaderView.swift`) before any public push.

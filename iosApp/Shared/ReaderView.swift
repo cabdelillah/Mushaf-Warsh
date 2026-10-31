@@ -25,6 +25,7 @@ private let pageAspect: CGFloat = 2520.0 / 3858.0 // width / height
 
 struct ReaderView: View {
     private let sdk: MushafSdk
+    @StateObject private var player: RecitationPlayer
     @State private var path: [Route] = ReaderView.launchPath()
 
     /// DEBUG: `-openPage N` launches straight into the book at page N (for testing without clicks).
@@ -41,13 +42,15 @@ struct ReaderView: View {
 
     init() {
         let reader = ResourceReader()
-        sdk = MushafSdk(
+        let sdk = MushafSdk(
             driverFactory: DatabaseDriverFactory(),
             ayatText: reader.readText(name: "quran-warsh.txt"),
             surahsText: reader.readText(name: "quran-surahs.txt"),
             mutunText: reader.readText(name: "mutun.tsv"),
             glyphsText: reader.readText(name: "glyphs.tsv")
         )
+        self.sdk = sdk
+        _player = StateObject(wrappedValue: RecitationPlayer(sdk: sdk))
     }
 
     var body: some View {
@@ -87,10 +90,25 @@ struct ReaderView: View {
                 }
             }
         }
+        .environmentObject(player)
         #if DEBUG
-        .task { await debugSnapshotIfRequested() }
+        .task {
+            debugPlayIfRequested()
+            await debugSnapshotIfRequested()
+        }
         #endif
     }
+
+    #if DEBUG
+    /// DEBUG: `-play S:A` starts reciting from that āyah at launch (to test playback without clicks).
+    private func debugPlayIfRequested() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-play"), i + 1 < args.count else { return }
+        let parts = args[i + 1].split(separator: ":").compactMap { Int32($0) }
+        guard parts.count == 2 else { return }
+        player.play(from: AyahRef(surah: parts[0], ayah: parts[1]))
+    }
+    #endif
 
     #if DEBUG
     /// DEBUG: `-snapshot <path.png>` renders the book (honouring `-openPage` / `-flip` / `-select`)
@@ -103,7 +121,7 @@ struct ReaderView: View {
         if let j = args.firstIndex(of: "-openPage"), j + 1 < args.count, let p = Int(args[j + 1]) { start = p }
         try? await Task.sleep(for: .seconds(8))
         let size = CGSize(width: 1400, height: 900)
-        let renderer = ImageRenderer(content: BookView(sdk: sdk, startPage: start).debugBook(size: size))
+        let renderer = ImageRenderer(content: BookView(sdk: sdk, startPage: start).debugBook(size: size).environmentObject(player))
         renderer.scale = 1
         guard let cg = renderer.cgImage,
               let dest = CGImageDestinationCreateWithURL(out as CFURL, "public.png" as CFString, 1, nil)
@@ -125,6 +143,7 @@ private enum Route: Hashable {
 
 struct BookView: View {
     let sdk: MushafSdk
+    @EnvironmentObject private var player: RecitationPlayer
     @State private var page: Int
     @State private var turnDir = 0            // 0 idle · 1 forward · -1 back
     @State private var progress: Double = 0   // 0…1 through the current turn
@@ -236,6 +255,8 @@ struct BookView: View {
         .onKeyPress(.rightArrow) { turn(-1); return .handled }
         .onAppear { PageImages.shared.prefetch(around: current) }
         .onChange(of: page) { _, _ in PageImages.shared.prefetch(around: current) }
+        .onChange(of: player.playing) { _, now in followRecitation(now) }
+        .overlay(alignment: .bottom) { recitationError }
         #if os(macOS)
         .onAppear { installTrackpadSwipe() }
         .onDisappear { removeTrackpadSwipe() }
@@ -245,6 +266,7 @@ struct BookView: View {
         }
         .navigationTitle("مصحف ورش")
         .toolbar {
+            ToolbarItemGroup { recitationControls }
             ToolbarItemGroup {
                 Button { turn(1) } label: { Image(systemName: "chevron.left") }.disabled(!canGoNext)
                 Text(pageLabel).font(.caption).monospacedDigit()
@@ -257,6 +279,68 @@ struct BookView: View {
         }
     }
 
+    // MARK: Recitation
+
+    @ViewBuilder
+    private var recitationControls: some View {
+        if player.playing != nil {
+            Button { player.previous() } label: { Image(systemName: "backward.end.fill") }
+                .help("الآية السابقة")
+            Button { player.togglePause() } label: {
+                Image(systemName: player.isPaused ? "play.fill" : "pause.fill")
+            }
+            Button { player.next() } label: { Image(systemName: "forward.end.fill") }
+                .help("الآية التالية")
+            Button { player.stop() } label: { Image(systemName: "stop.fill") }
+                .help("إيقاف التلاوة")
+        } else {
+            Button { listenToPage() } label: { Image(systemName: "play.fill") }
+                .help("استمع من أول الصفحة")
+        }
+        Menu {
+            ForEach(player.reciters, id: \.id) { r in
+                Button { player.setReciter(r.id) } label: {
+                    if r.id == player.reciterId {
+                        Label(r.nameArabic, systemImage: "checkmark")
+                    } else {
+                        Text(r.nameArabic)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "person.wave.2")
+        }
+        .help(player.reciter?.nameArabic ?? "القارئ")
+    }
+
+    @ViewBuilder
+    private var recitationError: some View {
+        if let message = player.error {
+            Text(message)
+                .font(.callout)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.bottom, 16)
+                .onTapGesture { player.clearError() }
+        }
+    }
+
+    /// Recite from the first āyah of the page on screen (the right-hand page of a spread).
+    private func listenToPage() {
+        guard let first = sdk.ayahsByPage(page: Int32(current)).first else { return }
+        player.play(from: AyahRef(surah: first.surah, ayah: first.number, page: first.page))
+    }
+
+    /// Keep the recited āyah in view: turn the page (with the curl) when the recitation moves on,
+    /// or jump there if it is further away.
+    private func followRecitation(_ now: RecitationPlayer.Playing?) {
+        guard let p = now?.page, !animating, turnDir == 0 else { return }
+        let visible = spread ? (p == current || p == current + 1) : p == current
+        guard !visible else { return }
+        let nextUnit = spread ? (p == current + 2 || p == current + 3) : p == current + 1
+        if nextUnit { turn(1) } else { page = p }
+    }
+
     // MARK: Rendering
 
     @ViewBuilder
@@ -264,7 +348,7 @@ struct BookView: View {
         if BookView.testPattern {
             TestCard(n: n, size: size)
         } else if n >= 1 && n <= hdPageCount {
-            MushafPage(sdk: sdk, page: n, size: size, selected: $selected)
+            MushafPage(sdk: sdk, page: n, size: size, selected: $selected, playing: player.playing?.ref)
         } else {
             Color(white: 0.97).frame(width: size.width, height: size.height) // blank paper
         }
@@ -543,6 +627,7 @@ final class PageImages: ObservableObject {
 /// Side panel for the tapped āyah: its text and place in the muṣḥaf.
 struct AyahPanel: View {
     let sdk: MushafSdk
+    @EnvironmentObject private var player: RecitationPlayer
     let ref: AyahRef
     @State private var marked = false
 
@@ -558,6 +643,12 @@ struct AyahPanel: View {
                     .font(WarshFont.postScriptName.map { .custom($0, size: 26) } ?? .system(size: 24))
                     .lineSpacing(10)
                     .textSelection(.enabled)
+                Button {
+                    player.play(from: AyahRef(surah: ref.surah, ayah: ref.ayah, page: page))
+                } label: {
+                    Label("استمع من هنا", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
                 HStack(spacing: 12) {
                     Button { marked = sdk.toggleBookmark(page: page, surah: ref.surah, ayah: ref.ayah) } label: {
                         Label(marked ? "إزالة العلامة" : "حفظ علامة",
@@ -602,6 +693,7 @@ struct MushafPage: View {
     let page: Int
     let size: CGSize
     @Binding var selected: AyahRef?
+    var playing: AyahRef? = nil
     @ObservedObject private var images = PageImages.shared
 
     private var boxes: [GlyphBox] { sdk.glyphsForPage(page: Int32(page)) }
@@ -645,6 +737,16 @@ struct MushafPage: View {
                     .frame(width: f.w, height: f.h)
                     .offset(x: f.ox, y: f.oy)
                     .onAppear { images.want(page) }
+            }
+            if let now = playing {
+                ForEach(Array(pageBoxes.enumerated()), id: \.offset) { _, b in
+                    if b.surah == now.surah, b.ayah == now.ayah {
+                        let r = rect(b)
+                        Rectangle().fill(Color.green.opacity(0.22))
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
+                    }
+                }
             }
             if let sel = selected {
                 ForEach(Array(pageBoxes.enumerated()), id: \.offset) { _, b in

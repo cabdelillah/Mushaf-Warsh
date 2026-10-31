@@ -3,12 +3,17 @@ package com.mushaf.shared
 import com.mushaf.shared.data.BookmarkRepository
 import com.mushaf.shared.data.DatabaseDriverFactory
 import com.mushaf.shared.data.QuranRepository
+import com.mushaf.shared.data.RecitationPlanner
+import com.mushaf.shared.data.Reciters
 import com.mushaf.shared.data.SqlDelightQuranRepository
 import com.mushaf.shared.domain.Ayah
 import com.mushaf.shared.domain.Bayt
 import com.mushaf.shared.domain.Bookmark
 import com.mushaf.shared.domain.GlyphBox
 import com.mushaf.shared.domain.Matn
+import com.mushaf.shared.domain.PlayScope
+import com.mushaf.shared.domain.RecitationItem
+import com.mushaf.shared.domain.Reciter
 import com.mushaf.shared.domain.Surah
 
 /**
@@ -31,6 +36,14 @@ class MushafSdk(
         SqlDelightQuranRepository(driverFactory, ayatText, surahsText, mutunText, glyphsText)
 
     private val bookmarkRepository = BookmarkRepository(driverFactory)
+    private val recitationPlanner = RecitationPlanner(repository)
+
+    /** Available Warsh reciters (dev-only sources; see docs/roadmap.md). */
+    fun reciters(): List<Reciter> = Reciters.all
+
+    /** What to recite from [surah]:[ayah] for [scope], streamed from the reciter with [reciterId]. */
+    fun playlist(surah: Int, ayah: Int, scope: PlayScope, reciterId: String, repeatEach: Int): List<RecitationItem> =
+        recitationPlanner.playlist(surah, ayah, scope, Reciters.byId(reciterId), repeatEach)
 
     /** Saved places, newest first. A page bookmark has `surah == ayah == 0`. */
     fun bookmarks(): List<Bookmark> = bookmarkRepository.all()

@@ -1,0 +1,73 @@
+package com.mushaf.shared.data
+
+import com.mushaf.shared.domain.Ayah
+import com.mushaf.shared.domain.Bayt
+import com.mushaf.shared.domain.GlyphBox
+import com.mushaf.shared.domain.Matn
+import com.mushaf.shared.domain.PlayScope
+import com.mushaf.shared.domain.Surah
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class RecitationPlannerTest {
+
+    /** Sūrah 1: 3 āyāt on page 1. Sūrah 2: 4 āyāt, two on page 1 and two on page 2. */
+    private class FakeRepository : QuranRepository {
+        private val data = listOf(
+            Ayah(1, 1, "a", page = 1), Ayah(1, 2, "b", page = 1), Ayah(1, 3, "c", page = 1),
+            Ayah(2, 1, "d", page = 1), Ayah(2, 2, "e", page = 1),
+            Ayah(2, 3, "f", page = 2), Ayah(2, 4, "g", page = 2),
+        )
+        override fun surahs(): List<Surah> = emptyList()
+        override fun ayahs(surah: Int) = data.filter { it.surah == surah }
+        override fun ayahsByPage(page: Int) = data.filter { it.page == page }
+        override fun pageCount() = 2
+        override fun pageForSurah(surah: Int) = data.first { it.surah == surah }.page
+        override fun mutun(): List<Matn> = emptyList()
+        override fun abyat(category: Int): List<Bayt> = emptyList()
+        override fun glyphsForPage(page: Int): List<GlyphBox> = emptyList()
+    }
+
+    private val planner = RecitationPlanner(FakeRepository())
+    private val reciter = Reciters.all.first()
+
+    private fun keys(items: List<com.mushaf.shared.domain.RecitationItem>) = items.map { "${it.surah}:${it.ayah}" }
+
+    @Test
+    fun surahScopeRunsToTheEndOfTheSurah() {
+        assertEquals(listOf("2:2", "2:3", "2:4"), keys(planner.playlist(2, 2, PlayScope.SURAH, reciter)))
+    }
+
+    @Test
+    fun pageScopeStopsAtTheEndOfThePage() {
+        assertEquals(listOf("1:3", "2:1", "2:2"), keys(planner.playlist(1, 3, PlayScope.PAGE, reciter)))
+    }
+
+    @Test
+    fun continuousScopeCrossesIntoTheNextSurah() {
+        assertEquals(listOf("1:3", "2:1", "2:2", "2:3", "2:4"),
+            keys(planner.playlist(1, 3, PlayScope.CONTINUOUS, reciter)))
+    }
+
+    @Test
+    fun repeatEachRepeatsEveryAyahInPlace() {
+        assertEquals(listOf("2:3", "2:3", "2:4", "2:4"),
+            keys(planner.playlist(2, 3, PlayScope.SURAH, reciter, repeatEach = 2)))
+    }
+
+    @Test
+    fun timedRecitersStreamTheSurahFileAndKnowTheirTimingFeed() {
+        val qazabri = Reciters.byId("qazabri-warsh")
+        assertTrue(qazabri.isTimed)
+        assertTrue(qazabri.url(2, 6).endsWith("/omar-kazabri/r1/002.mp3"), qazabri.url(2, 6))
+        assertEquals("https://www.mp3quran.net/api/v3/ayat_timing?surah=2&read=80", qazabri.timingUrl(2))
+    }
+
+    @Test
+    fun itemsCarryTheirPageAndAPaddedUrl() {
+        val item = planner.playlist(2, 3, PlayScope.SURAH, reciter).first()
+        assertEquals(2, item.page)
+        assertTrue(item.url.endsWith("/002003.mp3"), item.url)
+    }
+}
