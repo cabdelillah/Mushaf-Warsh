@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -132,6 +135,7 @@ fun BookScreen(
     var bookmarkVersion by remember { mutableIntStateOf(0) }
     var container by remember { mutableStateOf(IntSize(1080, 1920)) }
     var chrome by remember { mutableStateOf(true) }                      // bars and controls shown
+    var playerSettings by remember { mutableStateOf(false) }
     val paper by PageImages.paper.collectAsState()
     val paperColor = Color(paper)
 
@@ -234,9 +238,9 @@ fun BookScreen(
 
     val pageMarked = remember(current, bookmarkVersion) { sdk.isBookmarked(current, 0, 0) }
     val pageLabel = if (spread && current + 1 <= pageCount) {
-        "صفحة ${arabicIndic(current)}–${arabicIndic(current + 1)}"
+        "صفحة ${numeral(current)}–${numeral(current + 1)}"
     } else {
-        "صفحة ${arabicIndic(current)}"
+        "صفحة ${numeral(current)}"
     }
 
     @Composable
@@ -379,13 +383,13 @@ fun BookScreen(
                         IconButton(onClick = { sdk.toggleBookmark(current, 0, 0); bookmarkVersion++ }) {
                             Icon(if (pageMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, "علامة الصفحة")
                         }
-                        RecitationMenu(recitation)
+                        IconButton(onClick = { playerSettings = true }) { Icon(Icons.Filled.Tune, "إعدادات التلاوة") }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White.copy(alpha = 0.94f)),
                 )
             }
             AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-                MiniPlayer(sdk, recitation, paused)
+                MiniPlayer(sdk, recitation, paused, onOpen = { playerSettings = true })
             }
             error?.let { message ->
                 Surface(
@@ -397,6 +401,13 @@ fun BookScreen(
             }
         }
 
+        if (playerSettings) {
+            RecitationSheet(
+                sdk, recitation,
+                onStartPage = { sdk.ayahsByPage(current).firstOrNull()?.let { recitation.play(it.surah, it.number) } },
+                onDismiss = { playerSettings = false },
+            )
+        }
         selected?.let { ref ->
             AyahSheet(sdk, recitation, ref, onDismiss = { selected = null })
         }
@@ -409,19 +420,37 @@ private const val SINGLE_PAGE_FILL = 0.94f
 /** Where the book stands, as the turn handlers need it. */
 private data class Spot(val current: Int, val step: Int, val canNext: Boolean, val canPrev: Boolean, val travel: Float)
 
-/** Playback controls along the bottom while reciting. */
+/** Playback controls along the bottom while reciting; tap it for the recitation settings. */
 @Composable
-private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused: Boolean) {
+private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused: Boolean, onOpen: () -> Unit) {
     val playing by recitation.playing.collectAsState()
+    val repeatEach by recitation.repeatEach.collectAsState()
     val now = playing ?: return
     val surahName = remember(now.surah) { sdk.surahs().firstOrNull { it.number == now.surah }?.nameArabic ?: "" }
-    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
+    ) {
         Row(
-            Modifier.navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.navigationBarsPadding().padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text("سورة $surahName · الآية ${arabicIndic(now.ayah)}", style = MaterialTheme.typography.bodyMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("سورة $surahName · الآية ${numeral(now.ayah)}", style = MaterialTheme.typography.bodyMedium)
+                    if (repeatEach > 1) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "${numeral(now.repeat)}/${numeral(repeatEach)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Green,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).background(Gold.copy(alpha = 0.35f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 Text(recitation.reciter.nameArabic, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
             Ltr {
@@ -431,52 +460,8 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
                         Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (paused) "استمرار" else "إيقاف مؤقت")
                     }
                     IconButton(onClick = recitation::next) { Icon(Icons.Filled.SkipNext, "الآية التالية") }
-                    IconButton(onClick = recitation::stop) { Icon(Icons.Filled.Stop, "إيقاف التلاوة") }
+                    IconButton(onClick = onOpen) { Icon(Icons.Filled.Tune, "إعدادات التلاوة") }
                 }
-            }
-        }
-    }
-}
-
-/** Reciter and repeat settings. */
-@Composable
-private fun RecitationMenu(recitation: RecitationController) {
-    var open by remember { mutableStateOf(false) }
-    val reciterId by recitation.reciterId.collectAsState()
-    val scopeIndex by recitation.scopeIndex.collectAsState()
-    val repeatEach by recitation.repeatEach.collectAsState()
-    val rounds by recitation.rounds.collectAsState()
-
-    @Composable
-    fun header(text: String) = Text(
-        text, style = MaterialTheme.typography.labelMedium, color = Green,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-    )
-
-    @Composable
-    fun option(text: String, checked: Boolean, onClick: () -> Unit) = DropdownMenuItem(
-        text = { Text(text) },
-        onClick = { onClick(); open = false },
-        trailingIcon = { if (checked) Icon(Icons.Filled.Check, null) },
-    )
-
-    Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "القارئ والتكرار") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            header("القارئ")
-            recitation.reciters.forEach { r -> option(r.nameArabic, r.id == reciterId) { recitation.setReciter(r.id) } }
-            HorizontalDivider()
-            header("المدى")
-            listOf("حتى نهاية المصحف", "السورة فقط", "الصفحة فقط").forEachIndexed { i, label ->
-                option(label, i == scopeIndex) { recitation.setScope(i) }
-            }
-            HorizontalDivider()
-            header("تكرار كل آية")
-            listOf(1, 2, 3, 5, 7, 10).forEach { n -> option(timesLabel(n), n == repeatEach) { recitation.setRepeatEach(n) } }
-            HorizontalDivider()
-            header("تكرار المقطع")
-            listOf(1, 2, 3, 5, 0).forEach { n ->
-                option(if (n == 0) "بلا توقف" else timesLabel(n), n == rounds) { recitation.setRounds(n) }
             }
         }
     }
@@ -499,7 +484,7 @@ private fun AyahSheet(sdk: MushafSdk, recitation: RecitationController, ref: Aya
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("سورة $surahName", style = MaterialTheme.typography.titleLarge)
-            Text("الآية ${arabicIndic(ref.ayah)}", color = Color.Gray)
+            Text("الآية ${numeral(ref.ayah)}", color = Color.Gray)
             HorizontalDivider()
             Text(
                 ayah?.text ?: "",

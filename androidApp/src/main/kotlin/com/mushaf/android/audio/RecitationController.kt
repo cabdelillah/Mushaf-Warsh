@@ -10,14 +10,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.mushaf.android.ui.arabicIndic
+import com.mushaf.android.ui.numeral
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.data.Reciters
 import com.mushaf.shared.domain.PlayScope
 import com.mushaf.shared.domain.RecitationItem
 import com.mushaf.shared.domain.Reciter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -37,7 +39,8 @@ import java.net.URL
  */
 class RecitationController(private val context: Context, private val sdk: MushafSdk) {
 
-    data class Playing(val surah: Int, val ayah: Int, val page: Int)
+    /** The āyah being recited: which time through it ([repeat]), in which pass of the passage ([round]). */
+    data class Playing(val surah: Int, val ayah: Int, val page: Int, val repeat: Int = 1, val round: Int = 1)
 
     val reciters: List<Reciter> = sdk.reciters()
     val scopes = listOf(PlayScope.CONTINUOUS, PlayScope.SURAH, PlayScope.PAGE)
@@ -66,6 +69,8 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     private var pendingStart: Pair<Int, Int>? = null
     private var start: Pair<Int, Int>? = null           // where the current recitation began
     private var active: Reciter? = null
+    private var round = 0                               // passes of the passage begun so far
+    private var restart: Job? = null
     private val chunks = ArrayDeque<List<RecitationItem>>()
     private var appending = false
     private val timings = HashMap<String, Map<Int, LongRange>>()
@@ -87,11 +92,16 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     // MARK: Control
 
     /** Start reciting at [surah]:[ayah], using the current reciter and repeat settings. */
-    fun play(surah: Int, ayah: Int) {
+    fun play(surah: Int, ayah: Int) = play(surah, ayah, again = false)
+
+    /** [again]: going round once more without stopping, so the passes keep counting. */
+    private fun play(surah: Int, ayah: Int, again: Boolean) {
+        restart?.cancel()
         val c = controller ?: run { pendingStart = surah to ayah; connect(); return }
         val r = reciter
         active = r
         start = surah to ayah
+        if (!again) round = 0
         _error.value = null
         val list = sdk.playlist(surah, ayah, scopes[_scope.value], r.id, _repeatEach.value, maxOf(_rounds.value, 1))
         chunks.clear()
@@ -117,6 +127,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     }
 
     fun stop() {
+        restart?.cancel()
         controller?.run { stop(); clearMediaItems() }
         chunks.clear()
         _playing.value = null
@@ -130,12 +141,20 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     fun setRepeatEach(n: Int) = update(_repeatEach, n.coerceAtLeast(1)) { putInt("repeatEach", it) }
     fun setRounds(n: Int) = update(_rounds, n.coerceAtLeast(0)) { putInt("rounds", it) }
 
-    /** Save a setting; if reciting, carry on from the same āyah with it. */
+    /**
+     * Save a setting; if reciting, carry on from the same āyah with it — once the settings have
+     * stopped changing for a moment, so stepping a count up doesn't restart the audio each time.
+     */
     private fun <T> update(flow: MutableStateFlow<T>, value: T, save: android.content.SharedPreferences.Editor.(T) -> Unit) {
         if (flow.value == value) return
         flow.value = value
         prefs.edit().apply { save(value) }.apply()
-        _playing.value?.let { play(it.surah, it.ayah) }
+        if (_playing.value == null) return
+        restart?.cancel()
+        restart = main.launch {
+            delay(700)
+            _playing.value?.let { play(it.surah, it.ayah) }
+        }
     }
 
     // MARK: Queue
@@ -169,15 +188,18 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
 
     private suspend fun mediaItems(chunk: List<RecitationItem>, r: Reciter): List<MediaItem>? {
         val spans = if (r.isTimed) timingsFor(r, chunk.first().surah) ?: return null else null
-        return chunk.map { it ->
+        var repeat = 0
+        return chunk.mapIndexed { i, it ->
+            val previous = chunk.getOrNull(i - 1)
+            repeat = if (previous != null && previous.surah == it.surah && previous.ayah == it.ayah) repeat + 1 else 1
             val uri = Uri.parse(it.url)
             val builder = MediaItem.Builder()
-                .setMediaId("${it.surah}:${it.ayah}:${it.page}")
+                .setMediaId("${it.surah}:${it.ayah}:${it.page}:$repeat")
                 .setUri(uri)
                 .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
                 .setMediaMetadata(
                     MediaMetadata.Builder()
-                        .setTitle("سورة ${surahNames[it.surah] ?: ""} — الآية ${arabicIndic(it.ayah)}")
+                        .setTitle("سورة ${surahNames[it.surah] ?: ""} — الآية ${numeral(it.ayah)}")
                         .setArtist(r.nameArabic)
                         .setAlbumTitle("مصحف ورش")
                         .build(),
@@ -215,7 +237,10 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             _playing.value = mediaItem?.mediaId?.split(":")?.mapNotNull { it.toIntOrNull() }
-                ?.takeIf { it.size == 3 }?.let { (s, a, p) -> Playing(s, a, p) }
+                ?.takeIf { it.size == 4 }?.let { (s, a, p, k) ->
+                    if (start == s to a && k == 1 && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) round++
+                    Playing(s, a, p, k, round.coerceAtLeast(1))
+                }
             topUp()
         }
 
@@ -226,7 +251,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
         override fun onPlaybackStateChanged(state: Int) {
             if (state != Player.STATE_ENDED || chunks.isNotEmpty() || appending) return
             val s = start
-            if (_rounds.value == 0 && s != null) play(s.first, s.second) else stop()  // nonstop: go round again
+            if (_rounds.value == 0 && s != null) play(s.first, s.second, again = true) else stop()  // nonstop: go round again
         }
 
         override fun onPlayerError(error: PlaybackException) = fail()

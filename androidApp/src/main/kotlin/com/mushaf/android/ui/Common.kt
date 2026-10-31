@@ -21,14 +21,18 @@ const val PAGE_ASPECT = 2520f / 3858f // width / height of a muṣḥaf page
 val Green = Color(0xFF0B4A38)
 val Gold = Color(0xFFD9B45A)
 
-/** Western digits → Arabic-Indic (٠١٢…). */
-fun arabicIndic(n: Int): String =
-    n.toString().map { if (it in '0'..'9') '٠' + (it - '0') else it }.joinToString("")
+/** Show numbers in Arabic-Indic digits (٠١٢…) instead of Western ones — to become a setting. */
+var arabicIndicDigits = false
+
+/** A number as the app shows it: Western digits unless [arabicIndicDigits]. */
+fun numeral(n: Int): String =
+    if (!arabicIndicDigits) n.toString()
+    else n.toString().map { if (it in '0'..'9') '٠' + (it - '0') else it }.joinToString("")
 
 fun timesLabel(n: Int): String = when (n) {
     1 -> "مرة واحدة"
     2 -> "مرتان"
-    else -> "${arabicIndic(n)} مرات"
+    else -> "${numeral(n)} مرات"
 }
 
 @Composable

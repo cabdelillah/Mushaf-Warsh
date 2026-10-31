@@ -335,7 +335,7 @@ final class RecitationPlayer: ObservableObject {
             return
         }
         center.nowPlayingInfo = [
-            MPMediaItemPropertyTitle: "سورة \(surahNames[now.ref.surah] ?? "") — الآية \(arabicIndic(Int(now.ref.ayah)))",
+            MPMediaItemPropertyTitle: "سورة \(surahNames[now.ref.surah] ?? "") — الآية \(numeral(Int(now.ref.ayah)))",
             MPMediaItemPropertyArtist: reciter?.nameArabic ?? "",
             MPMediaItemPropertyAlbumTitle: "مصحف ورش",
             MPNowPlayingInfoPropertyPlaybackRate: isPaused ? 0.0 : 1.0,

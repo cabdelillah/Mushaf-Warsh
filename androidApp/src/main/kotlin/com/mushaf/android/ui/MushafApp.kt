@@ -108,7 +108,7 @@ fun HomeScreen(sdk: MushafSdk, open: (Screen) -> Unit) {
                 items(surahs, key = { it.number }) { s ->
                     ListItem(
                         headlineContent = { Text(s.nameArabic, fontSize = 20.sp) },
-                        leadingContent = { Text(arabicIndic(s.number), color = Color.Gray) },
+                        leadingContent = { Text(numeral(s.number), color = Color.Gray) },
                         // Opens the book at the page this sūrah begins on.
                         modifier = Modifier.clickable { open(Screen.Book(sdk.pageForSurah(s.number))) },
                     )
@@ -138,10 +138,10 @@ fun BookmarksScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) 
                 items(items, key = Bookmark::id) { b ->
                     ListItem(
                         headlineContent = {
-                            Text(if (b.isPage) "صفحة ${arabicIndic(b.page)}"
-                                 else "سورة ${names[b.surah] ?: ""} · الآية ${arabicIndic(b.ayah)}")
+                            Text(if (b.isPage) "صفحة ${numeral(b.page)}"
+                                 else "سورة ${names[b.surah] ?: ""} · الآية ${numeral(b.ayah)}")
                         },
-                        supportingContent = { if (!b.isPage) Text("صفحة ${arabicIndic(b.page)}") },
+                        supportingContent = { if (!b.isPage) Text("صفحة ${numeral(b.page)}") },
                         leadingContent = {
                             Icon(if (b.isPage) Icons.Filled.Bookmark else Icons.Filled.FormatQuote, null, tint = Green)
                         },
@@ -171,7 +171,7 @@ fun MutunScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) {
                 items(mutun, key = { it.category }) { m ->
                     ListItem(
                         headlineContent = { Text(m.title, fontSize = 20.sp) },
-                        supportingContent = { Text("${arabicIndic(m.abyatCount)} بيت") },
+                        supportingContent = { Text("${numeral(m.abyatCount)} بيت") },
                         modifier = Modifier.clickable { open(Screen.Matn(m.category)) },
                     )
                     HorizontalDivider()

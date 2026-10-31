@@ -4,7 +4,12 @@ import Shared
 
 // MARK: - Helpers
 
-func arabicIndic(_ n: Int) -> String {
+/// Show numbers in Arabic-Indic digits (٠١٢…) instead of Western ones — to become a setting.
+var arabicIndicDigits = false
+
+/// A number as the app shows it: Western digits unless `arabicIndicDigits`.
+func numeral(_ n: Int) -> String {
+    guard arabicIndicDigits else { return String(n) }
     let map: [Character: Character] = [
         "0": "٠", "1": "١", "2": "٢", "3": "٣", "4": "٤",
         "5": "٥", "6": "٦", "7": "٧", "8": "٨", "9": "٩",
@@ -215,9 +220,9 @@ struct BookView: View {
 
     private var pageLabel: String {
         if spread, current + 1 <= hdPageCount {
-            return "صفحة \(arabicIndic(current))–\(arabicIndic(current + 1)) / \(arabicIndic(hdPageCount))"
+            return "صفحة \(numeral(current))–\(numeral(current + 1)) / \(numeral(hdPageCount))"
         }
-        return "صفحة \(arabicIndic(current)) / \(arabicIndic(hdPageCount))"
+        return "صفحة \(numeral(current)) / \(numeral(hdPageCount))"
     }
 
     private var panelShown: Binding<Bool> {
@@ -333,7 +338,7 @@ struct BookView: View {
         switch n {
         case 1: return "مرة واحدة"
         case 2: return "مرتان"
-        default: return "\(arabicIndic(n)) مرات"
+        default: return "\(numeral(n)) مرات"
         }
     }
 
@@ -661,7 +666,7 @@ struct AyahPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("سورة \(surahName)").font(.title2.bold())
-                Text("الآية \(arabicIndic(Int(ref.ayah)))").foregroundStyle(.secondary)
+                Text("الآية \(numeral(Int(ref.ayah)))").foregroundStyle(.secondary)
                 Divider()
                 Text(text)
                     .font(WarshFont.postScriptName.map { .custom($0, size: 26) } ?? .system(size: 24))
@@ -828,10 +833,10 @@ struct BookmarksView: View {
             Image(systemName: b.isPage ? "bookmark.fill" : "text.quote").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 if b.isPage {
-                    Text("صفحة \(arabicIndic(Int(b.page)))")
+                    Text("صفحة \(numeral(Int(b.page)))")
                 } else {
-                    Text("سورة \(surahNames[b.surah] ?? "") · الآية \(arabicIndic(Int(b.ayah)))")
-                    Text("صفحة \(arabicIndic(Int(b.page)))").font(.caption).foregroundStyle(.secondary)
+                    Text("سورة \(surahNames[b.surah] ?? "") · الآية \(numeral(Int(b.ayah)))")
+                    Text("صفحة \(numeral(Int(b.page)))").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -864,7 +869,7 @@ struct MutunListView: View {
                 HStack {
                     Text(matn.title).font(.title3)
                     Spacer()
-                    Text("\(arabicIndic(Int(matn.abyatCount))) بيت").foregroundStyle(.secondary)
+                    Text("\(numeral(Int(matn.abyatCount))) بيت").foregroundStyle(.secondary)
                 }
             }
         }
