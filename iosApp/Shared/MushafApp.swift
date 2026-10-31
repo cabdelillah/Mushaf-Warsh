@@ -7,6 +7,9 @@ struct MushafApp: App {
     var body: some Scene {
         WindowGroup {
             ReaderView()
+                // An Arabic app: right-to-left throughout, whatever the device's language. The
+                // book draws its own pages and keeps them left-to-right (BookView).
+                .environment(\.layoutDirection, .rightToLeft)
                 #if os(macOS)
                 // On the Mac, SwiftUI's preferredColorScheme gets stuck once it has been switched
                 // (it wouldn't go dark again): set the app's appearance directly instead.

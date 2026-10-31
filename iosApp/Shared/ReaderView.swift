@@ -27,6 +27,15 @@ private let hdPageCount = 604
 private let pageAspect: CGFloat = 2520.0 / 3858.0 // width / height
 private let singlePageFill: CGFloat = 0.94             // of the height, for a single page in a tall space
 
+/// The page the reader was last on, so the app reopens there (page 1, al-Fātiḥa, the first time).
+enum ReadingPosition {
+    private static let key = "lastPage"
+    static var page: Int {
+        get { min(max(UserDefaults.standard.integer(forKey: key), 1), hdPageCount) }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+}
+
 // MARK: - Root: sūrah index into the book
 
 struct ReaderView: View {
@@ -35,7 +44,8 @@ struct ReaderView: View {
     @State private var path: [Route] = ReaderView.launchPath()
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
 
-    /// DEBUG: `-openPage N` launches straight into the book at page N (for testing without clicks).
+    /// Open the book where the reader left off — at al-Fātiḥa the first time; back leads to the
+    /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` open somewhere else (for testing).
     private static func launchPath() -> [Route] {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
@@ -44,7 +54,7 @@ struct ReaderView: View {
         }
         if args.contains("-openBookmarks") { return [.bookmarks] }
         #endif
-        return []
+        return [.book(ReadingPosition.page)]
     }
 
     init() {
@@ -85,10 +95,11 @@ struct ReaderView: View {
                     ForEach(sdk.surahs(), id: \.number) { surah in
                         // Open the book at the page this sūrah begins on.
                         NavigationLink(value: Route.book(Int(sdk.pageForSurah(surah: surah.number)))) {
-                            HStack {
-                                Text("\(surah.number)").foregroundStyle(.secondary)
-                                Spacer()
+                            HStack(spacing: 14) {
+                                Text(numeral(Int(surah.number))).foregroundStyle(.secondary).monospacedDigit()
+                                    .frame(minWidth: 28, alignment: .leading)
                                 Text(surah.nameArabic).font(.title3)
+                                Spacer()
                             }
                         }
                     }
@@ -217,6 +228,7 @@ struct BookView: View {
     @State private var selected: AyahRef?
     @State private var bookmarkVersion = 0    // bumped on toggle so the ribbon redraws
     @State private var showPlayer = false     // the recitation panel
+    @State private var chrome = true          // iPhone/iPad: bars shown (hidden while reading)
     @State private var containerSize = CGSize(width: 800, height: 600)
     #if os(macOS)
     @State private var scrollMonitor: Any?
@@ -311,6 +323,9 @@ struct BookView: View {
         GeometryReader { geo in
             book(in: geo.size)
                 .frame(width: geo.size.width, height: geo.size.height)
+                // The book draws and turns its own pages: left-to-right coordinates, whatever the
+                // app's direction, so drags and curls read the same everywhere.
+                .environment(\.layoutDirection, .leftToRight)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 10)
@@ -328,7 +343,10 @@ struct BookView: View {
         .onKeyPress(.leftArrow) { turn(1); return .handled }    // next page lies to the left
         .onKeyPress(.rightArrow) { turn(-1); return .handled }
         .onAppear { PageImages.shared.prefetch(around: current) }
-        .onChange(of: page) { _, _ in PageImages.shared.prefetch(around: current) }
+        .onChange(of: page) { _, _ in
+            PageImages.shared.prefetch(around: current)
+            ReadingPosition.page = current
+        }
         .onChange(of: player.playing) { _, now in followRecitation(now) }
         .overlay(alignment: .bottom) { recitationError }
         #if os(macOS)
@@ -340,6 +358,17 @@ struct BookView: View {
         }
         .navigationTitle("مصحف ورش")
         #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)   // a small title: the page gets the room
+        // Full-screen reading: the bars hide shortly after opening and with a tap on the page,
+        // and the book then takes the whole screen — in landscape, the spread its full height.
+        .toolbar(chrome ? .visible : .hidden, for: .navigationBar)
+        .statusBarHidden(!chrome)
+        .persistentSystemOverlays(chrome ? .automatic : .hidden)
+        .ignoresSafeArea(.container, edges: chrome ? [] : .all)
+        .task {
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation(.easeInOut(duration: 0.25)) { chrome = false }
+        }
         .sheet(isPresented: $showPlayer) {
             playerPanel.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
@@ -347,9 +376,15 @@ struct BookView: View {
         .toolbar {
             ToolbarItemGroup { recitationControls }
             ToolbarItemGroup {
-                Button { turn(1) } label: { Image(systemName: "chevron.left") }.disabled(!canGoNext)
-                Text(pageLabel).font(.caption).monospacedDigit()
-                Button { turn(-1) } label: { Image(systemName: "chevron.right") }.disabled(!canGoPrev)
+                // Next page lies to the left: keep ‹ on the left and › on the right.
+                HStack {
+                    Button { turn(1) } label: { Image(systemName: "chevron.left") }.disabled(!canGoNext)
+                        .help("الصفحة التالية")
+                    Text(pageLabel).font(.caption).monospacedDigit()
+                    Button { turn(-1) } label: { Image(systemName: "chevron.right") }.disabled(!canGoPrev)
+                        .help("الصفحة السابقة")
+                }
+                .environment(\.layoutDirection, .leftToRight)
                 Button { togglePageBookmark() } label: {
                     Image(systemName: pageMarked ? "bookmark.fill" : "bookmark")
                 }
@@ -428,7 +463,8 @@ struct BookView: View {
         if BookView.testPattern {
             TestCard(n: n, size: size)
         } else if n >= 1 && n <= hdPageCount {
-            MushafPage(sdk: sdk, page: n, size: size, selected: $selected, playing: player.playing?.ref)
+            MushafPage(sdk: sdk, page: n, size: size, selected: $selected, playing: player.playing?.ref,
+                       onTap: { withAnimation(.easeInOut(duration: 0.25)) { chrome.toggle() } })
         } else {
             (scheme == .dark ? Night.paper : Color(white: 0.97)).frame(width: size.width, height: size.height) // blank paper
         }
@@ -673,7 +709,7 @@ final class PageImages: ObservableObject {
     /// here — only when that box is taller than a printed page.
     func layOut(_ page: Int, aspect: CGFloat, boxes: [GlyphBox]) {
         let key = Self.key(page, aspect)
-        guard aspect < pageAspect - 0.005, laidPages[key] == nil, !laying.contains(key),
+        guard aspect.isFinite, aspect > 0, aspect < pageAspect - 0.005, laidPages[key] == nil, !laying.contains(key),
               let image = images[page] else { return }
         laying.insert(key)
         Task {
@@ -685,7 +721,10 @@ final class PageImages: ObservableObject {
         }
     }
 
-    private static func key(_ page: Int, _ aspect: CGFloat) -> String { "\(page)@\(Int(aspect * 10_000))" }
+    /// A box with no size yet (the first layout pass on iPhone/iPad) has no shape: keyed as 0.
+    private static func key(_ page: Int, _ aspect: CGFloat) -> String {
+        "\(page)@\(aspect.isFinite ? Int(aspect * 10_000) : 0)"
+    }
 
     /// The key of what a page view shows: its laid-out version for this box, or the printed page.
     func showing(_ page: Int, aspect: CGFloat) -> String {
@@ -825,6 +864,8 @@ struct MushafPage: View {
     let size: CGSize
     @Binding var selected: AyahRef?
     var playing: AyahRef? = nil
+    /// iPhone/iPad: a tap shows or hides the reading controls (a long press selects an āyah).
+    var onTap: (() -> Void)? = nil
     @ObservedObject private var images = PageImages.shared
     @Environment(\.colorScheme) private var scheme
 
@@ -916,12 +957,29 @@ struct MushafPage: View {
         .task(id: LayoutKey(page: page, aspect: size.width / size.height, ready: images.image(page) != nil)) {
             images.layOut(page, aspect: size.width / size.height, boxes: pageBoxes)
         }
-        .highPriorityGesture(
-            SpatialTapGesture().onEnded { ev in
-                selected = pageBoxes.first { rect($0).contains(ev.location) }
-                    .map { AyahRef(surah: $0.surah, ayah: $0.ayah, page: Int32(page)) }
-            }
+        #if os(iOS)
+        // As on Android: a tap shows or hides the controls, a long press selects the āyah under the
+        // finger. Both sit alongside the book's drag, so a swipe still turns the page.
+        .onTapGesture { onTap?() }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.35)
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .onEnded { value in
+                    guard case .second(true, let drag?) = value else { return }
+                    select(at: drag.location, in: pageBoxes)
+                }
         )
+        .sensoryFeedback(.impact, trigger: selected)
+        #else
+        .highPriorityGesture(
+            SpatialTapGesture().onEnded { ev in select(at: ev.location, in: pageBoxes) }
+        )
+        #endif
+    }
+
+    private func select(at point: CGPoint, in boxes: [GlyphBox]) {
+        selected = boxes.first { rect($0).contains(point) }
+            .map { AyahRef(surah: $0.surah, ayah: $0.ayah, page: Int32(page)) }
     }
 }
 
