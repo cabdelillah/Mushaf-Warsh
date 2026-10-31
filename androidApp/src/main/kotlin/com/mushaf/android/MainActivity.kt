@@ -6,6 +6,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.mushaf.android.data.Appearance
+import com.mushaf.android.data.ReadingPosition
+import com.mushaf.android.data.ThemeMode
 import com.mushaf.android.ui.AyahRef
 import com.mushaf.android.ui.DebugFlip
 import com.mushaf.android.ui.MushafApp
@@ -20,12 +26,19 @@ class MainActivity : ComponentActivity() {
         app.recitation.connect()
 
         val debug = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        val launch = if (debug) debugLaunch(intent) else null
+        // Open the book where the reader left off — at al-Fātiḥa the first time; back leads to the index.
+        val launch = (if (debug) debugLaunch(intent) else null) ?: Screen.Book(ReadingPosition.page(this))
         val flip = if (debug) intent.pair("flip")?.let { (d, p) -> DebugFlip(d.toInt(), p.toFloat()) } else null
         if (debug) intent.pair("play")?.let { (s, a) -> app.recitation.play(s.toInt(), a.toInt()) }
 
         setContent {
-            MushafTheme { MushafApp(app.sdk, app.recitation, launch, flip) }
+            val mode by Appearance.mode.collectAsState()
+            val dark = when (mode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            MushafTheme(dark) { MushafApp(app.sdk, app.recitation, launch, flip) }
         }
     }
 

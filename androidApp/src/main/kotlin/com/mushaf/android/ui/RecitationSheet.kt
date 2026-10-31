@@ -12,6 +12,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import com.mushaf.android.data.ReciterPhotos
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,9 +100,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.max
 
-private val Mint = Color(0xFFDDEFE6)
-private val Ink = Color(0xFF1C2B25)
-private val Muted = Color(0xFF6B7A73)
 
 /** The labels of [RecitationController.scopes], in order. */
 private val ScopeLabels = listOf("المصحف", "السورة", "الصفحة")
@@ -128,9 +131,9 @@ fun RecitationSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFFFCFBF7),
+        containerColor = Palette.sheet,
         dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(CircleShape).background(Muted.copy(alpha = 0.35f)))
+            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(CircleShape).background(Palette.muted.copy(alpha = 0.35f)))
         },
     ) {
         Column(
@@ -138,8 +141,8 @@ fun RecitationSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Column(Modifier.padding(horizontal = 20.dp)) {
-                Text("التلاوة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Ink)
-                Text(summary(repeatEach, rounds, scopeIndex), style = MaterialTheme.typography.bodySmall, color = Muted)
+                Text("التلاوة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Palette.ink)
+                Text(summary(repeatEach, rounds, scopeIndex), style = MaterialTheme.typography.bodySmall, color = Palette.muted)
             }
 
             AnimatedVisibility(playing != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
@@ -162,7 +165,7 @@ fun RecitationSheet(
                         onClick = { recitation.setScope(i) },
                         shape = SegmentedButtonDefaults.itemShape(i, ScopeLabels.size),
                         colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = Mint, activeContentColor = Green, activeBorderColor = Green.copy(alpha = 0.5f),
+                            activeContainerColor = Palette.tint, activeContentColor = Palette.accent, activeBorderColor = Palette.accent.copy(alpha = 0.5f),
                         ),
                         icon = {},
                     ) { Text(label, style = MaterialTheme.typography.labelLarge) }
@@ -237,7 +240,7 @@ private fun NowPlaying(
             .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Monogram(recitation.reciter, 38.dp)
+        ReciterAvatar(recitation.reciter, 38.dp)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -280,7 +283,7 @@ private fun NowPlaying(
 @Composable
 private fun ReciterCard(reciter: Reciter, selected: Boolean, onClick: () -> Unit) {
     val scale by animateFloatAsState(if (selected) 1f else 0.9f, spring(dampingRatio = 0.55f, stiffness = 400f), label = "scale")
-    val ring by animateColorAsState(if (selected) Green else Color.Transparent, label = "ring")
+    val ring by animateColorAsState(if (selected) Palette.accent else Color.Transparent, label = "ring")
     Column(
         Modifier
             .width(72.dp)
@@ -290,11 +293,11 @@ private fun ReciterCard(reciter: Reciter, selected: Boolean, onClick: () -> Unit
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.scale(scale)) {
-            Box(Modifier.border(2.5.dp, ring, CircleShape).padding(3.dp)) { Monogram(reciter, 46.dp) }
+            Box(Modifier.border(2.5.dp, ring, CircleShape).padding(3.dp)) { ReciterAvatar(reciter, 46.dp) }
             if (selected) {
                 Box(
                     Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)
-                        .size(20.dp).clip(CircleShape).background(Gold).border(2.dp, Color.White, CircleShape),
+                        .size(20.dp).clip(CircleShape).background(Gold).border(2.dp, Palette.sheet, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Filled.Check, null, tint = Green, modifier = Modifier.size(12.dp)) }
             }
@@ -304,7 +307,7 @@ private fun ReciterCard(reciter: Reciter, selected: Boolean, onClick: () -> Unit
             reciter.nameArabic,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) Ink else Muted,
+            color = if (selected) Palette.ink else Palette.muted,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -313,16 +316,37 @@ private fun ReciterCard(reciter: Reciter, selected: Boolean, onClick: () -> Unit
     }
 }
 
-/** A reciter's initial (from the family name, without its "al-") on their own colours. */
+/**
+ * A reciter's portrait in a circle, centred on the face — or, until it loads or if there is none,
+ * their initial (from the family name, without its "al-") on their own colours.
+ */
 @Composable
-private fun Monogram(reciter: Reciter, size: Dp) {
+fun ReciterAvatar(reciter: Reciter, size: Dp) {
+    val context = LocalContext.current
+    val version by ReciterPhotos.version.collectAsState()
+    val photo = remember(reciter.id, version) { ReciterPhotos.get(reciter) }
+    LaunchedEffect(reciter.id) { ReciterPhotos.want(context, reciter) }
     val colors = MonogramColors[(reciter.id.hashCode() and 0x7FFFFFFF) % MonogramColors.size]
-    val initial = reciter.nameArabic.split(' ').last().removePrefix("ال").take(1)
     Box(
         Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(colors)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(initial, color = Color.White, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
+        if (photo != null) {
+            val faceY = reciter.photo?.faceY ?: 0.4f
+            // A tall photo is cropped to a square: slide that square to centre the face.
+            val bias = if (photo.height > photo.width) {
+                (2f * (faceY * photo.height - photo.width / 2f) / (photo.height - photo.width) - 1f).coerceIn(-1f, 1f)
+            } else 0f
+            Image(
+                photo, reciter.nameArabic,
+                contentScale = ContentScale.Crop,
+                alignment = BiasAlignment(0f, bias),
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            val initial = reciter.nameArabic.split(' ').last().removePrefix("ال").take(1)
+            Text(initial, color = Color.White, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
@@ -351,10 +375,10 @@ private fun Counter(
 ) {
     val range = 1..MAX_REPEAT
     Column(
-        modifier.clip(RoundedCornerShape(18.dp)).background(Mint.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 8.dp),
+        modifier.clip(RoundedCornerShape(18.dp)).background(Palette.tint.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 8.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = Green, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.labelMedium, color = Palette.accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             extra()
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -371,7 +395,7 @@ private fun Counter(
                     },
                     label = "count",
                 ) { n ->
-                    Text(if (n < 0) "∞" else numeral(n), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Green)
+                    Text(if (n < 0) "∞" else numeral(n), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Palette.accent)
                 }
             }
             Step(Icons.Filled.Add, "أكثر", enabled = endless || value < range.last) {
@@ -391,7 +415,7 @@ private fun Step(icon: androidx.compose.ui.graphics.vector.ImageVector, label: S
             .size(36.dp)
             .alpha(if (enabled) 1f else 0.35f)
             .clip(CircleShape)
-            .background(Color.White)
+            .background(Palette.raised)
             .semantics {
                 contentDescription = label
                 role = Role.Button
@@ -419,7 +443,7 @@ private fun Step(icon: androidx.compose.ui.graphics.vector.ImageVector, label: S
                 }
             },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, null, tint = Green, modifier = Modifier.size(20.dp)) }
+    ) { Icon(icon, null, tint = Palette.accent, modifier = Modifier.size(20.dp)) }
 }
 
 /** ∞: repeat the passage without stopping. */
@@ -434,5 +458,5 @@ private fun EndlessToggle(on: Boolean, onToggle: () -> Unit) {
             .clickable(onClick = onToggle)
             .semantics { contentDescription = "بلا توقف" },
         contentAlignment = Alignment.Center,
-    ) { Icon(Icons.Filled.AllInclusive, null, tint = if (on) Gold else Green, modifier = Modifier.size(18.dp)) }
+    ) { Icon(Icons.Filled.AllInclusive, null, tint = if (on) Gold else Palette.accent, modifier = Modifier.size(18.dp)) }
 }

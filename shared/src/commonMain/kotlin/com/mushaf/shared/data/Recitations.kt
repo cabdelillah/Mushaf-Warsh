@@ -4,6 +4,7 @@ import com.mushaf.shared.domain.Ayah
 import com.mushaf.shared.domain.PlayScope
 import com.mushaf.shared.domain.RecitationItem
 import com.mushaf.shared.domain.Reciter
+import com.mushaf.shared.domain.ReciterPhoto
 
 /**
  * Warsh recitations, one MP3 per āyah in Warsh numbering (matches our text exactly).
@@ -13,11 +14,24 @@ import com.mushaf.shared.domain.Reciter
 object Reciters {
     val all: List<Reciter> = listOf(
         Reciter("husary-warsh", "Mahmoud Khalil al-Husary", "محمود خليل الحصري",
-            "https://raw.githubusercontent.com/brmhmh/alhosary-warsh/master"),
+            "https://raw.githubusercontent.com/brmhmh/alhosary-warsh/master",
+            photo = ReciterPhoto("$COMMONS/thumb/7/70/Hussary.jpg/330px-Hussary.jpg", faceY = 0.26f)),
         Reciter("abdulbasit-warsh", "Abd al-Basit Abd al-Samad", "عبد الباسط عبد الصمد",
-            "https://raw.githubusercontent.com/brmhmh/abd-albasset-warsh/master"),
+            "https://raw.githubusercontent.com/brmhmh/abd-albasset-warsh/master",
+            photo = ReciterPhoto(
+                "https://upload.wikimedia.org/wikipedia/ar/thumb/7/73/" +
+                    "%D8%B5%D9%88%D8%B1%D8%A9_%D8%B4%D8%AE%D8%B5%D9%8A%D8%A9_%D8%B9%D8%A8%D8%AF_%D8%A7%D9%84%D8%A8%D8%A7%D8%B3%D8%B7_%D8%B9%D8%A8%D8%AF_%D8%A7%D9%84%D8%B5%D9%85%D8%AF.png/" +
+                    "330px-%D8%B5%D9%88%D8%B1%D8%A9_%D8%B4%D8%AE%D8%B5%D9%8A%D8%A9_%D8%B9%D8%A8%D8%AF_%D8%A7%D9%84%D8%A8%D8%A7%D8%B3%D8%B7_%D8%B9%D8%A8%D8%AF_%D8%A7%D9%84%D8%B5%D9%85%D8%AF.png",
+                faceY = 0.45f,
+            )),
         Reciter("koushi-warsh", "al-Uyun al-Koushi", "العيون الكوشي",
-            "https://raw.githubusercontent.com/Iden09000/Laayoun_lkouchi/master"),
+            "https://raw.githubusercontent.com/Iden09000/Laayoun_lkouchi/master",
+            photo = ReciterPhoto(
+                "$COMMONS/thumb/5/5e/" +
+                    "%D8%B5%D9%88%D8%B1%D8%A9_%D9%84%D9%84%D9%82%D8%A7%D8%B1%D8%A6_%D8%A7%D9%84%D8%B4%D9%8A%D8%AE_%D8%A7%D9%84%D8%B9%D9%8A%D9%88%D9%86_%D8%A7%D9%84%D9%83%D9%88%D8%B4%D9%8A.jpeg/" +
+                    "330px-%D8%B5%D9%88%D8%B1%D8%A9_%D9%84%D9%84%D9%82%D8%A7%D8%B1%D8%A6_%D8%A7%D9%84%D8%B4%D9%8A%D8%AE_%D8%A7%D9%84%D8%B9%D9%8A%D9%88%D9%86_%D8%A7%D9%84%D9%83%D9%88%D8%B4%D9%8A.jpeg",
+                faceY = 0.36f,
+            )),
         Reciter("dosary-warsh", "Ibrahim al-Dosary", "إبراهيم الدوسري",
             "https://everyayah.com/data/warsh/warsh_ibrahim_aldosary_128kbps"),
         // One file per sūrah + MP3Quran āyah timings (Warsh numbering, matches our text).
@@ -31,6 +45,13 @@ object Reciters {
 
     fun byId(id: String): Reciter = all.firstOrNull { it.id == id } ?: all.first()
 }
+
+/**
+ * Reciter portraits from Wikipedia / Wikimedia Commons. DEV-ONLY like the audio: Commons photos
+ * need attribution and Abd al-Basit's is a non-free Wikipedia image — sort out licences before
+ * release. Reciters with no free portrait (al-Dosary, al-Qazabri, Yassin) show their initial.
+ */
+private const val COMMONS = "https://upload.wikimedia.org/wikipedia/commons"
 
 /** Builds what to play from a starting āyah. Pure logic over the repository — no playback here. */
 class RecitationPlanner(private val repository: QuranRepository) {

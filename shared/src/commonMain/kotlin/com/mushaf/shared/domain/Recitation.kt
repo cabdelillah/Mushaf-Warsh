@@ -12,6 +12,7 @@ data class Reciter(
     val nameArabic: String,
     val baseUrl: String,
     val timingRead: Int = 0,
+    val photo: ReciterPhoto? = null,
 ) {
     val isTimed: Boolean get() = timingRead != 0
 
@@ -27,6 +28,12 @@ data class Reciter(
 
     private fun pad(n: Int) = n.toString().padStart(3, '0')
 }
+
+/**
+ * A portrait of a reciter: where to fetch it, and how far down it the face is (0 = top, 1 =
+ * bottom), so a round crop can centre on it.
+ */
+data class ReciterPhoto(val url: String, val faceY: Float = 0.4f)
 
 /** How far to keep reciting from the starting āyah. */
 enum class PlayScope { CONTINUOUS, SURAH, PAGE }

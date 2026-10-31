@@ -26,6 +26,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -38,6 +40,9 @@ import com.mushaf.android.data.LaidPage
 import com.mushaf.android.data.PageImages
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.GlyphBox
+
+/** The night tone without its stroke weight, as a filter: shown while a page's night copy is made. */
+private val NightStandIn = ColorFilter.colorMatrix(ColorMatrix(PageImages.tone.colorMatrix()))
 
 private val Playing = Color(0x3822A04B)   // the āyah being recited
 private val Selected = Color(0x47FFD54F)  // the tapped āyah
@@ -59,8 +64,13 @@ fun MushafPage(
     val height = floor(GlyphBox.REF_WIDTH * size.height.value / size.width.value).toInt()
         .let { if (it < GlyphBox.REF_HEIGHT + 8) GlyphBox.REF_HEIGHT.toInt() else it }   // a spread: as printed
     val version by PageImages.version.collectAsState()
-    val laid = remember(page, height, version) { PageImages.get(page, height) }
-    LaunchedEffect(page, height) { PageImages.want(context, page, height) }
+    val night = Palette.isDark
+    // At night, the page's night copy — or, until it's made, the day page under a quick filter.
+    val nightPage = remember(page, height, version, night) { if (night) PageImages.get(page, height, night = true) else null }
+    val dayPage = remember(page, height, version) { PageImages.get(page, height) }
+    val laid = nightPage ?: dayPage
+    val filter = if (night && nightPage == null) NightStandIn else null
+    LaunchedEffect(page, height, night) { PageImages.want(context, page, height, night) }
     val boxes = remember(page) { sdk.glyphsForPage(page) }
     val select by rememberUpdatedState(onSelect)
     val tap by rememberUpdatedState(onTap)
@@ -71,7 +81,7 @@ fun MushafPage(
     Box(
         Modifier
             .requiredSize(size)
-            .background(Color(paper))
+            .background(if (night) Color(PageImages.tone.apply(paper)) else Color(paper))
             .pointerInput(page) {
                 detectTapGestures(
                     onTap = { tap() },                        // show / hide the reading controls
@@ -87,7 +97,7 @@ fun MushafPage(
         if (laid == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
         Canvas(Modifier.fillMaxSize()) {
             val geometry = PageGeometry(laid, this.size.width, this.size.height)
-            geometry.draw(this)
+            geometry.draw(this, filter)
             fun highlight(ref: AyahRef?, color: Color) {
                 if (ref == null) return
                 boxes.filter { it.surah == ref.surah && it.ayah == ref.ayah }.forEach {
@@ -122,13 +132,14 @@ private class PageGeometry(private val laid: LaidPage?, width: Float, height: Fl
         )
     }
 
-    fun draw(scope: DrawScope) {
+    fun draw(scope: DrawScope, filter: ColorFilter?) {
         val image = laid?.image ?: return
         scope.drawImage(
             image,
             dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
             dstSize = IntSize((unitsW * scale).roundToInt(), (unitsH * scale).roundToInt()),
             filterQuality = FilterQuality.High,
+            colorFilter = filter,
         )
     }
 }

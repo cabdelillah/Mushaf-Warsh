@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,10 +24,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -35,10 +40,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mushaf.android.audio.RecitationController
+import com.mushaf.android.data.Appearance
+import com.mushaf.android.data.ThemeMode
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.Bookmark
 
@@ -87,8 +95,33 @@ private fun Bar(title: String, onBack: (() -> Unit)? = null) {
 private fun NavRow(icon: ImageVector, label: String, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
-        leadingContent = { Icon(icon, null, tint = Green) },
+        leadingContent = { Icon(icon, null, tint = Palette.accent) },
         modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+/** Light, dark, or following the phone. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppearanceRow() {
+    val context = LocalContext.current
+    val mode by Appearance.mode.collectAsState()
+    val options = listOf(ThemeMode.SYSTEM to "تلقائي", ThemeMode.LIGHT to "فاتح", ThemeMode.DARK to "داكن")
+    ListItem(
+        headlineContent = { Text("المظهر", style = MaterialTheme.typography.titleMedium) },
+        leadingContent = { Icon(Icons.Filled.Contrast, null, tint = Palette.accent) },
+        supportingContent = {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                options.forEachIndexed { i, (value, label) ->
+                    SegmentedButton(
+                        selected = mode == value,
+                        onClick = { Appearance.set(context, value) },
+                        shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                        icon = {},
+                    ) { Text(label) }
+                }
+            }
+        },
     )
 }
 
@@ -101,14 +134,15 @@ fun HomeScreen(sdk: MushafSdk, open: (Screen) -> Unit) {
                 item { NavRow(Icons.AutoMirrored.Filled.MenuBook, "المصحف") { open(Screen.Book(1)) } }
                 item { NavRow(Icons.Filled.Bookmarks, "العلامات") { open(Screen.Bookmarks) } }
                 item { NavRow(Icons.AutoMirrored.Filled.LibraryBooks, "متون التجويد والقراءات") { open(Screen.Mutun) } }
+                item { AppearanceRow() }
                 item {
-                    Text("السور", color = Green, style = MaterialTheme.typography.labelLarge,
+                    Text("السور", color = Palette.accent, style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
                 }
                 items(surahs, key = { it.number }) { s ->
                     ListItem(
                         headlineContent = { Text(s.nameArabic, fontSize = 20.sp) },
-                        leadingContent = { Text(numeral(s.number), color = Color.Gray) },
+                        leadingContent = { Text(numeral(s.number), color = Palette.muted) },
                         // Opens the book at the page this sūrah begins on.
                         modifier = Modifier.clickable { open(Screen.Book(sdk.pageForSurah(s.number))) },
                     )
@@ -131,7 +165,7 @@ fun BookmarksScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) 
                     item {
                         Text(
                             "لا توجد علامات بعد. اضغط على آية ثم «حفظ علامة»، أو على الشريط في أعلى المصحف لحفظ الصفحة.",
-                            color = Color.Gray, modifier = Modifier.padding(20.dp),
+                            color = Palette.muted, modifier = Modifier.padding(20.dp),
                         )
                     }
                 }
@@ -143,7 +177,7 @@ fun BookmarksScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) 
                         },
                         supportingContent = { if (!b.isPage) Text("صفحة ${numeral(b.page)}") },
                         leadingContent = {
-                            Icon(if (b.isPage) Icons.Filled.Bookmark else Icons.Filled.FormatQuote, null, tint = Green)
+                            Icon(if (b.isPage) Icons.Filled.Bookmark else Icons.Filled.FormatQuote, null, tint = Palette.accent)
                         },
                         trailingContent = {
                             IconButton(onClick = {

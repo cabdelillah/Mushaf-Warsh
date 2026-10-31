@@ -33,6 +33,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -92,6 +94,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.mushaf.android.audio.RecitationController
 import com.mushaf.android.data.PageImages
+import com.mushaf.android.data.Appearance
+import com.mushaf.android.data.ReadingPosition
+import com.mushaf.android.data.ThemeMode
 import com.mushaf.shared.MushafSdk
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -137,7 +142,11 @@ fun BookScreen(
     var chrome by remember { mutableStateOf(true) }                      // bars and controls shown
     var playerSettings by remember { mutableStateOf(false) }
     val paper by PageImages.paper.collectAsState()
-    val paperColor = Color(paper)
+    val night = Palette.isDark
+    val paperColor = if (night) Color(PageImages.tone.apply(paper)) else Color(paper)
+    // Around the page — above, below, and under the system bars: paper by day, pure black at night
+    // (an OLED screen switches those pixels off).
+    val screenColor = if (night) Color.Black else paperColor
 
     val playing by recitation.playing.collectAsState()
     val paused by recitation.isPaused.collectAsState()
@@ -234,7 +243,10 @@ fun BookScreen(
         val nextUnit = if (spread) p == current + 2 || p == current + 3 else p == current + 1
         if (nextUnit) turn(1) else page = p
     }
-    LaunchedEffect(current) { PageImages.prefetch(context, current) }
+    LaunchedEffect(current, night) {
+        PageImages.prefetch(context, current, night)
+        ReadingPosition.save(context, current)
+    }
 
     val pageMarked = remember(current, bookmarkVersion) { sdk.isBookmarked(current, 0, 0) }
     val pageLabel = if (spread && current + 1 <= pageCount) {
@@ -264,11 +276,11 @@ fun BookScreen(
     // Full-screen reading: the system bars hide with the controls; swiping from an edge or tapping
     // the page brings them back.
     val view = LocalView.current
-    DisposableEffect(chrome) {
+    DisposableEffect(chrome, night) {
         (view.context as? Activity)?.window?.let { window ->
             WindowCompat.getInsetsController(window, view).apply {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                isAppearanceLightStatusBars = true
+                isAppearanceLightStatusBars = !night
                 if (chrome) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -287,7 +299,7 @@ fun BookScreen(
     }
 
     Rtl {
-        Box(Modifier.fillMaxSize().background(paperColor)) {
+        Box(Modifier.fillMaxSize().background(screenColor)) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -383,9 +395,12 @@ fun BookScreen(
                         IconButton(onClick = { sdk.toggleBookmark(current, 0, 0); bookmarkVersion++ }) {
                             Icon(if (pageMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, "علامة الصفحة")
                         }
+                        IconButton(onClick = { Appearance.set(context, if (night) ThemeMode.LIGHT else ThemeMode.DARK) }) {
+                            Icon(if (night) Icons.Filled.LightMode else Icons.Filled.DarkMode, if (night) "الوضع الفاتح" else "الوضع الداكن")
+                        }
                         IconButton(onClick = { playerSettings = true }) { Icon(Icons.Filled.Tune, "إعدادات التلاوة") }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White.copy(alpha = 0.94f)),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bar),
                 )
             }
             AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
@@ -437,7 +452,9 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
             Modifier.navigationBarsPadding().padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            Spacer(Modifier.width(4.dp))
+            ReciterAvatar(recitation.reciter, 36.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("سورة $surahName · الآية ${numeral(now.ayah)}", style = MaterialTheme.typography.bodyMedium)
                     if (repeatEach > 1) {
@@ -445,13 +462,13 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
                         Text(
                             "${numeral(now.repeat)}/${numeral(repeatEach)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Green,
+                            color = Palette.accent,
                             modifier = Modifier.clip(RoundedCornerShape(50)).background(Gold.copy(alpha = 0.35f))
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
                 }
-                Text(recitation.reciter.nameArabic, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Text(recitation.reciter.nameArabic, style = MaterialTheme.typography.bodySmall, color = Palette.muted)
             }
             Ltr {
                 Row {
@@ -484,7 +501,7 @@ private fun AyahSheet(sdk: MushafSdk, recitation: RecitationController, ref: Aya
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("سورة $surahName", style = MaterialTheme.typography.titleLarge)
-            Text("الآية ${numeral(ref.ayah)}", color = Color.Gray)
+            Text("الآية ${numeral(ref.ayah)}", color = Palette.muted)
             HorizontalDivider()
             Text(
                 ayah?.text ?: "",
@@ -511,7 +528,7 @@ private fun AyahSheet(sdk: MushafSdk, recitation: RecitationController, ref: Aya
                     Text("نسخ الآية")
                 }
             }
-            Text("التفسير — قريبًا", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            Text("التفسير — قريبًا", style = MaterialTheme.typography.bodySmall, color = Palette.muted)
         }
     }
 }

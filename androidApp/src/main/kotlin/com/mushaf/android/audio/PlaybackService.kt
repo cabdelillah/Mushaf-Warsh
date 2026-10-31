@@ -3,7 +3,10 @@ package com.mushaf.android.audio
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
@@ -18,7 +21,14 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Recitation is cached on the device: a repeated āyah, or one heard before, plays from there.
+        val sources = DefaultMediaSourceFactory(
+            CacheDataSource.Factory()
+                .setCache(AudioCache.get(this))
+                .setUpstreamDataSourceFactory(DefaultDataSource.Factory(this)),
+        )
         val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(sources)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

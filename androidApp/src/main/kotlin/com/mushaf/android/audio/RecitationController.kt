@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.io.File
 import java.net.URL
 
 /**
@@ -221,9 +222,15 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     private suspend fun timingsFor(r: Reciter, surah: Int): Map<Int, LongRange>? {
         val key = "${r.id}/$surah"
         timings[key]?.let { return it }
+        // Kept on the device after the first fetch.
+        val file = File(context.filesDir, "timings/${r.id}-$surah.json")
         val parsed = withContext(Dispatchers.IO) {
             runCatching {
-                val rows = JSONArray(URL(r.timingUrl(surah)).readText())
+                val text = if (file.exists()) file.readText() else URL(r.timingUrl(surah)).readText().also {
+                    file.parentFile?.mkdirs()
+                    file.writeText(it)
+                }
+                val rows = JSONArray(text)
                 (0 until rows.length()).associate { i ->
                     val row = rows.getJSONObject(i)
                     row.getInt("ayah") to (row.getLong("start_time")..row.getLong("end_time"))
