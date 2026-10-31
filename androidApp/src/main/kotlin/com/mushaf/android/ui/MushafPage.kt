@@ -117,13 +117,13 @@ fun MushafPage(
  */
 private class PageGeometry(private val laid: LaidPage?, width: Float, height: Float) {
     private val unitsW = GlyphBox.REF_WIDTH.toFloat()
-    private val unitsH = (laid?.height ?: GlyphBox.REF_HEIGHT.toInt()).toFloat()
+    private val unitsH = laid?.height ?: GlyphBox.REF_HEIGHT.toFloat()
     private val scale = min(width / unitsW, height / unitsH)      // px per glyph unit
     private val left = (width - unitsW * scale) / 2
     private val top = (height - unitsH * scale) / 2
 
     fun rect(b: GlyphBox): Rect {
-        val moved = laid?.shifts?.at((b.minY + b.maxY) / 2f) ?: 0
+        val moved = laid?.shifts?.at((b.minY + b.maxY) / 2f) ?: 0f
         return Rect(
             left + (b.minX - GlyphBox.REF_MIN_X.toFloat()) * scale,
             top + (b.minY + moved) * scale,

@@ -1,6 +1,7 @@
 package com.mushaf.android.data
 
 import com.mushaf.shared.domain.GlyphBox
+import com.mushaf.shared.page.PageLayout
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -39,7 +40,7 @@ class PageLayoutTest {
                 (result?.pixels ?: pixels).forEach(out::writeInt)
             }
             File(dir, "$page.boxes").writeText(boxes.joinToString("\n") { b ->
-                val moved = result?.shifts?.at((b.minY + b.maxY) / 2f) ?: 0
+                val moved = (result?.shifts?.at((b.minY + b.maxY) / 2f) ?: 0f).toInt()
                 "${b.minX + 37} ${b.minY + moved} ${b.maxX - b.minX} ${b.maxY - b.minY}"
             })
             println("page $page: ${if (result == null) "as printed" else "${result.opened} gaps opened"}")

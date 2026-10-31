@@ -1,6 +1,5 @@
-package com.mushaf.android.data
+package com.mushaf.shared.page
 
-import android.graphics.Bitmap
 import kotlin.math.pow
 
 /**
@@ -59,20 +58,14 @@ class NightTone(paper: Int, ink: Int, saturation: Float, weight: Float = 1f) {
         m[18] = 1f
     }
 
-    /** A night copy of a page image. */
-    fun render(src: Bitmap): Bitmap {
-        val w = src.width
-        val h = src.height
-        val pixels = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
+    /** Turn page pixels (ARGB, 0xAARRGGBB) to night in place. */
+    fun darken(pixels: IntArray) {
         // Pages are mostly paper and a few inks: remember colours already worked out.
-        val cache = HashMap<Int, Int>(4096)
+        val seen = HashMap<Int, Int>(4096)
         for (i in pixels.indices) {
             val c = pixels[i]
-            pixels[i] = cache.getOrPut(c) { apply(c) }
+            pixels[i] = seen.getOrPut(c) { apply(c) }
         }
-        val night = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-        return night.copy(Bitmap.Config.RGB_565, false).also { night.recycle() }
     }
 
     companion object {

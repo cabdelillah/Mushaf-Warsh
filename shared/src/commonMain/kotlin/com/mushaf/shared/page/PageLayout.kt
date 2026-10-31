@@ -1,37 +1,24 @@
-package com.mushaf.android.data
+package com.mushaf.shared.page
 
-import android.graphics.Bitmap
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import com.mushaf.shared.domain.GlyphBox
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/**
- * A page image ready to draw, [height] glyph units tall (the image is one pixel per unit). On a
- * page laid out taller than printed, every line has moved down by the space opened above it.
- */
-class LaidPage(val image: ImageBitmap, val height: Int, val shifts: LineShifts = LineShifts.NONE) {
-    companion object {
-        fun plain(bitmap: Bitmap) = LaidPage(bitmap.asImageBitmap(), bitmap.height)
-    }
-}
-
 /** How far each line of a laid-out page moved down. */
 class LineShifts(
-    private val seamBelow: IntArray,   // per opened gap: the y of the next line's centre
-    private val shift: IntArray,       // per opened gap: total space opened down to it
+    private val seamBelow: IntArray,   // per opened gap: the y of the next line's centre (glyph units)
+    private val shift: FloatArray,     // per opened gap: total space opened down to it (glyph units)
 ) {
-    /** How far the line centred at [centreY] (glyph units) has moved down. */
-    fun at(centreY: Float): Int {
-        var moved = 0
+    /** How far the line centred at [centreY] (glyph units) has moved down, in glyph units. */
+    fun at(centreY: Float): Float {
+        var moved = 0f
         for (i in seamBelow.indices) if (seamBelow[i] <= centreY) moved = shift[i]
         return moved
     }
 
     companion object {
-        val NONE = LineShifts(IntArray(0), IntArray(0))
+        val NONE = LineShifts(IntArray(0), FloatArray(0))
     }
 }
 
@@ -45,47 +32,42 @@ class LineShifts(
  * border can't be opened that way, so it gets whole extra repeats of its pattern instead. Pages
  * whose gaps can't be traced (the ornate opening pages) keep their printed shape.
  */
-internal object PageLayout {
+object PageLayout {
     private const val BLANK = 45                 // colour distance from the paper still counted as paper
     private const val MIN_SEAMS = 6              // fewer traceable gaps than this: keep the printed shape
     private const val MAX_LINE_GAP = 70          // larger gaps hold banners or Basmalas: leave them be
-    private const val FRAME_PERIOD = 31.83f      // the border ornament repeats every this many pixels
+    private const val FRAME_PERIOD = 31.83f      // the border ornament repeats every this many glyph units
     private const val INF = 100_000_000
 
-    fun lay(src: Bitmap, boxes: List<GlyphBox>, height: Int): LaidPage {
-        val w = src.width
-        val h = src.height
-        if (height <= h) return LaidPage.plain(src)
-        val pixels = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
-        val result = lay(pixels, w, h, boxes, height) ?: return LaidPage.plain(src)
-        val laid = Bitmap.createBitmap(result.pixels, w, height, Bitmap.Config.ARGB_8888)
-        val compact = laid.copy(Bitmap.Config.RGB_565, false).also { laid.recycle() }
-        return LaidPage(compact.asImageBitmap(), height, result.shifts)
-    }
-
+    /** A page laid out: its pixels (the same width, the height asked for) and how its lines moved. */
     class Result(val pixels: IntArray, val shifts: LineShifts, val opened: Int)
 
-    /** [lay] on raw ARGB pixels: null when the page should keep its printed shape. */
+    /**
+     * Lay out a page image — ARGB pixels (0xAARRGGBB), [w]×[h], at any size — [height] pixels tall.
+     * Null when it should keep its printed shape (too few gaps to open, or no taller).
+     */
     fun lay(pixels: IntArray, w: Int, h: Int, boxes: List<GlyphBox>, height: Int): Result? {
         val extra = height - h
         if (extra <= 0) return null
+        val scale = h / GlyphBox.REF_HEIGHT.toFloat()        // pixels per glyph unit
         // The text column, inside the border (which runs down both sides).
         val x0 = w * 38 / 1260
         val x1 = w * 1222 / 1260
         val paper = innerPaper(pixels, w, h, x0, x1)
         val blank = BooleanArray(w * h) { distance(pixels[it], paper) <= BLANK }
 
-        class Seam(val top: Int, val bottom: Int, val rows: IntArray)
-        val seams = lineBands(boxes).mapNotNull { (top, bottom) ->
-            trace(blank, w, x0, x1, top, bottom.coerceAtMost(h))?.let { Seam(top, bottom, it) }
+        class Seam(val top: Int, val belowUnits: Int, val rows: IntArray)
+        val seams = lineBands(boxes).mapNotNull { (topUnits, bottomUnits) ->
+            val top = (topUnits * scale).toInt()
+            val bottom = (bottomUnits * scale).toInt().coerceAtMost(h)
+            trace(blank, w, x0, x1, top, bottom)?.let { Seam(top, bottomUnits, it) }
         }
         if (seams.size < MIN_SEAMS) return null
 
         // The same space at every seam, so the lines stay evenly spaced.
         val insert = IntArray(seams.size) { extra / seams.size + if (it < extra % seams.size) 1 else 0 }
         // The border's share: whole repeats of its ornament, keeping pace with the text's openings.
-        val repeats = max(1, (extra / FRAME_PERIOD).roundToInt())
+        val repeats = max(1, (extra / (FRAME_PERIOD * scale)).roundToInt())
         val period = extra.toFloat() / repeats
         val block = IntArray(seams.size)
         var opened = 0
@@ -125,11 +107,11 @@ internal object PageLayout {
             }
             copy(from until h)
         }
-        val shift = IntArray(seams.size).also { var sum = 0; for (i in it.indices) { sum += insert[i]; it[i] = sum } }
-        return Result(out, LineShifts(IntArray(seams.size) { seams[it].bottom }, shift), seams.size)
+        val shift = FloatArray(seams.size).also { var sum = 0; for (i in it.indices) { sum += insert[i]; it[i] = sum / scale } }
+        return Result(out, LineShifts(IntArray(seams.size) { seams[it].belowUnits }, shift), seams.size)
     }
 
-    /** For each ordinary gap between lines: the band from one line's centre to the next's. */
+    /** For each ordinary gap between lines: the band from one line's centre to the next's (glyph units). */
     private fun lineBands(boxes: List<GlyphBox>): List<Pair<Int, Int>> {
         val lines = boxes.map { it.minY to it.maxY }.distinct().sortedBy { it.first }
         val merged = ArrayList<Pair<Int, Int>>()

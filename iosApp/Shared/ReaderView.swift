@@ -25,6 +25,7 @@ struct AyahRef: Hashable { let surah: Int32; let ayah: Int32; var page: Int32 = 
 private let hdPageBase = "https://pub-2c9250476682477b9396d119c306fa11.r2.dev/warshHDAzra9"
 private let hdPageCount = 604
 private let pageAspect: CGFloat = 2520.0 / 3858.0 // width / height
+private let singlePageFill: CGFloat = 0.94             // of the height, for a single page in a tall space
 
 // MARK: - Root: sūrah index into the book
 
@@ -118,15 +119,38 @@ struct ReaderView: View {
     #if DEBUG
     /// DEBUG: `-snapshot <path.png>` renders the book (honouring `-openPage` / `-flip` / `-select`)
     /// to a PNG after the pages have loaded — lets the reader be inspected without a visible screen.
+    /// `-select 9:5` → that āyah, selected.
+    private func debugSelection(_ args: [String]) -> AyahRef? {
+        guard let i = args.firstIndex(of: "-select"), i + 1 < args.count else { return nil }
+        let p = args[i + 1].split(separator: ":").compactMap { Int32($0) }
+        return p.count == 2 ? AyahRef(surah: p[0], ayah: p[1]) : nil
+    }
+
     private func debugSnapshotIfRequested() async {
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: "-snapshot"), i + 1 < args.count else { return }
         let out = URL(fileURLWithPath: args[i + 1])
         var start = 1
         if let j = args.firstIndex(of: "-openPage"), j + 1 < args.count, let p = Int(args[j + 1]) { start = p }
+        // `-snapshotSize 430x932` renders another window shape (here an iPhone's, a single page).
+        var size = CGSize(width: 1400, height: 900)
+        if let k = args.firstIndex(of: "-snapshotSize"), k + 1 < args.count {
+            let wh = args[k + 1].split(separator: "x").compactMap { Double($0) }
+            if wh.count == 2 { size = CGSize(width: wh[0], height: wh[1]) }
+        }
         try? await Task.sleep(for: .seconds(8))
-        let size = CGSize(width: 1400, height: 900)
-        let renderer = ImageRenderer(content: BookView(sdk: sdk, startPage: start).debugBook(size: size).environmentObject(player))
+        // Rendering doesn't run the page's layout task: lay the page out first.
+        let aspect = size.width / (size.height * singlePageFill)
+        PageImages.shared.want(start)
+        try? await Task.sleep(for: .seconds(2))
+        PageImages.shared.layOut(start, aspect: aspect, boxes: sdk.glyphsForPage(page: Int32(start)))
+        try? await Task.sleep(for: .seconds(2))
+        // A custom size renders just the page, as it sits in a single-page layout of that window.
+        let content: AnyView = args.contains("-snapshotSize")
+            ? AnyView(MushafPage(sdk: sdk, page: start, size: CGSize(width: size.width, height: size.height * singlePageFill),
+                                 selected: .constant(debugSelection(args))))
+            : AnyView(BookView(sdk: sdk, startPage: start).debugBook(size: size).environmentObject(player))
+        let renderer = ImageRenderer(content: content)
         renderer.scale = 1
         guard let cg = renderer.cgImage,
               let dest = CGImageDestinationCreateWithURL(out as CFURL, "public.png" as CFString, 1, nil)
@@ -210,11 +234,17 @@ struct BookView: View {
     private var canGoNext: Bool { current + step <= hdPageCount }
     private var canGoPrev: Bool { current - step >= 1 }
 
-    /// Size of one page in the current layout.
+    /// Size of one page in the current layout. A spread shows two pages at their printed shape; a
+    /// single page in a space taller than a page takes the full width and nearly all the height
+    /// (MushafPage opens up the gaps between its lines to fill it, never stretching the text).
     private func pageSize(_ size: CGSize) -> CGSize {
-        let w = isSpread(size)
-            ? min(size.width / 2, size.height * pageAspect)
-            : min(size.width, size.height * pageAspect)
+        if isSpread(size) {
+            let w = min(size.width / 2, size.height * pageAspect)
+            return CGSize(width: w, height: w / pageAspect)
+        }
+        let tall = CGSize(width: size.width, height: size.height * singlePageFill)
+        if tall.width / tall.height < pageAspect { return tall }
+        let w = min(size.width, size.height * pageAspect)
         return CGSize(width: w, height: w / pageAspect)
     }
 
@@ -606,12 +636,34 @@ final class PageImages: ObservableObject {
     static let shared = PageImages()
 
     @Published private var images: [Int: CGImage] = [:]
+    @Published private var laidPages: [String: LaidImage] = [:]   // "page@aspect" → laid out
     private var inFlight: Set<Int> = []
+    private var laying: Set<String> = []
     private var focus = 1
     private let keep = 16
     private let maxPixel = 2200 // plenty for a page on screen; ~11 MB decoded instead of ~39 MB
 
     func image(_ page: Int) -> CGImage? { images[page] }
+
+    func laid(_ page: Int, aspect: CGFloat) -> LaidImage? { laidPages[Self.key(page, aspect)] }
+
+    /// Lay [page] out to a box [aspect] (width / height) wide, in the background, once its image is
+    /// here — only when that box is taller than a printed page.
+    func layOut(_ page: Int, aspect: CGFloat, boxes: [GlyphBox]) {
+        let key = Self.key(page, aspect)
+        guard aspect < pageAspect - 0.005, laidPages[key] == nil, !laying.contains(key),
+              let image = images[page] else { return }
+        laying.insert(key)
+        Task {
+            let laid = await Task.detached(priority: .userInitiated) {
+                LaidImage.make(image, boxes: boxes, aspect: aspect)
+            }.value
+            laying.remove(key)
+            if let laid { laidPages[key] = laid }
+        }
+    }
+
+    private static func key(_ page: Int, _ aspect: CGFloat) -> String { "\(page)@\(Int(aspect * 10_000))" }
 
     /// Warm the pages a turn in either direction will reveal.
     func prefetch(around page: Int) {
@@ -638,7 +690,10 @@ final class PageImages: ObservableObject {
     private func trim() {
         guard images.count > keep else { return }
         let far = images.keys.sorted { abs($0 - focus) > abs($1 - focus) }
-        for p in far.prefix(images.count - keep) { images[p] = nil }
+        for p in far.prefix(images.count - keep) {
+            images[p] = nil
+            for key in laidPages.keys where key.hasPrefix("\(p)@") { laidPages[key] = nil }
+        }
     }
 
     nonisolated private static func download(_ url: URL, maxPixel: Int) async -> CGImage? {
@@ -727,8 +782,17 @@ struct MushafPage: View {
 
     private var boxes: [GlyphBox] { sdk.glyphsForPage(page: Int32(page)) }
 
-    // Fitted image rect inside `size`.
-    private var fit: (w: CGFloat, h: CGFloat, ox: CGFloat, oy: CGFloat) {
+    /// The page laid out to this box's shape, when the box is taller than a printed page.
+    private var laid: LaidImage? { images.laid(page, aspect: size.width / size.height) }
+
+    /// Where the page image sits inside `size`, and its scale in points per glyph unit: a laid-out
+    /// page fills the width and is centred down; a printed one is fitted and centred.
+    private var fit: (w: CGFloat, h: CGFloat, ox: CGFloat, oy: CGFloat, s: CGFloat) {
+        if let laid {
+            let s = size.width / CGFloat(GlyphBox.companion.REF_WIDTH)
+            let h = laid.unitsHigh * s
+            return (size.width, h, 0, (size.height - h) / 2, s)
+        }
         let containerAspect = size.width / size.height
         let w: CGFloat, h: CGFloat
         if containerAspect < pageAspect { // width-constrained
@@ -736,17 +800,18 @@ struct MushafPage: View {
         } else {                          // height-constrained
             h = size.height; w = h * pageAspect
         }
-        return (w, h, (size.width - w) / 2, (size.height - h) / 2)
+        return (w, h, (size.width - w) / 2, (size.height - h) / 2, w / CGFloat(GlyphBox.companion.REF_WIDTH))
     }
 
+    /// An āyah's glyph box on screen — moved down with its line on a laid-out page, never stretched.
     private func rect(_ b: GlyphBox) -> CGRect {
         let f = fit
-        let s = f.w / CGFloat(GlyphBox.companion.REF_WIDTH)
+        let moved = CGFloat(laid?.shifts.at(centreY: Float(b.minY + b.maxY) / 2) ?? 0)
         return CGRect(
-            x: f.ox + (CGFloat(b.minX) - CGFloat(GlyphBox.companion.REF_MIN_X)) * s,
-            y: f.oy + CGFloat(b.minY) * s,
-            width: CGFloat(b.maxX - b.minX) * s,
-            height: CGFloat(b.maxY - b.minY) * s
+            x: f.ox + (CGFloat(b.minX) - CGFloat(GlyphBox.companion.REF_MIN_X)) * f.s,
+            y: f.oy + (CGFloat(b.minY) + moved) * f.s,
+            width: CGFloat(b.maxX - b.minX) * f.s,
+            height: CGFloat(b.maxY - b.minY) * f.s
         )
     }
 
@@ -755,7 +820,7 @@ struct MushafPage: View {
         let pageBoxes = boxes
         ZStack(alignment: .topLeading) {
             Color(white: 0.98)
-            if let cg = images.image(page) {
+            if let cg = laid?.image ?? images.image(page) {
                 Image(decorative: cg, scale: 1)
                     .resizable()
                     .interpolation(.high)
@@ -790,6 +855,9 @@ struct MushafPage: View {
         }
         .frame(width: size.width, height: size.height)
         .environment(\.layoutDirection, .leftToRight) // keep tap/overlay coords stable
+        .task(id: LayoutKey(page: page, aspect: size.width / size.height, ready: images.image(page) != nil)) {
+            images.layOut(page, aspect: size.width / size.height, boxes: pageBoxes)
+        }
         .highPriorityGesture(
             SpatialTapGesture().onEnded { ev in
                 selected = pageBoxes.first { rect($0).contains(ev.location) }
@@ -797,6 +865,13 @@ struct MushafPage: View {
             }
         )
     }
+}
+
+/// What a page's layout depends on: redone when the page, its box's shape, or its image changes.
+private struct LayoutKey: Equatable {
+    let page: Int
+    let aspect: CGFloat
+    let ready: Bool
 }
 
 // MARK: - Bookmarks

@@ -10,6 +10,7 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.mushaf.shared.domain.GlyphBox
+import com.mushaf.shared.page.NightTone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -132,7 +133,7 @@ object PageImages {
         scope.launch {
             val started = SystemClock.elapsedRealtime()
             val result = withContext(Dispatchers.Default) {
-                runCatching { PageLayout.lay(image, glyphs(page), height) }.getOrElse { LaidPage.plain(image) }
+                runCatching { layOut(image, glyphs(page), height) }.getOrElse { LaidPage.plain(image) }
             }
             Log.d("MushafStart", "page $page laid out in ${SystemClock.elapsedRealtime() - started} ms")
             inFlight.remove(key)
@@ -208,7 +209,7 @@ object PageImages {
 
     private fun load(context: Context, page: Int): Bitmap {
         val file = fetch(context, page)
-        // 2520×3858 → 1260×1929, 16-bit: plenty for a phone screen at a quarter of the memory.
+        // Half size (most pages are 2360×3764 → 1180×1882), 16-bit: plenty for a phone screen at a quarter of the memory.
         val options = BitmapFactory.Options().apply {
             inSampleSize = 2
             inPreferredConfig = Bitmap.Config.RGB_565
