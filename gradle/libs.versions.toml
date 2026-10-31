@@ -7,6 +7,7 @@ androidx-core = "1.15.0"
 androidx-activity = "1.9.3"
 androidx-lifecycle = "2.8.7"
 compose-bom = "2024.12.01"
+media3 = "1.5.1"
 
 # Wired later (kept here so the versions are decided):
 ktor = "3.0.1"
@@ -32,6 +33,9 @@ compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
+media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
+media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 
 # Wired later:
 ktor-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }

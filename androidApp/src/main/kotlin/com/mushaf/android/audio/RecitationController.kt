@@ -1,0 +1,239 @@
+package com.mushaf.android.audio
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.mushaf.android.ui.arabicIndic
+import com.mushaf.shared.MushafSdk
+import com.mushaf.shared.data.Reciters
+import com.mushaf.shared.domain.PlayScope
+import com.mushaf.shared.domain.RecitationItem
+import com.mushaf.shared.domain.Reciter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.net.URL
+
+/**
+ * The app's side of recitation. The shared core decides *what* to play; this turns it into a Media3
+ * queue for [PlaybackService] and reports which āyah is being recited.
+ *
+ * Every āyah is one queue item, so the highlight simply follows the current item:
+ *  - one-file-per-āyah reciters: the āyah's own MP3;
+ *  - one-file-per-sūrah reciters (al-Qazābrī…): a clip of the sūrah file, cut from MP3Quran's
+ *    āyah timings (an āyah 1 clip starts at 0 to keep the opening istiʿādha / Basmala).
+ * Long recitations are queued one sūrah at a time, topped up as playback nears the end.
+ */
+class RecitationController(private val context: Context, private val sdk: MushafSdk) {
+
+    data class Playing(val surah: Int, val ayah: Int, val page: Int)
+
+    val reciters: List<Reciter> = sdk.reciters()
+    val scopes = listOf(PlayScope.CONTINUOUS, PlayScope.SURAH, PlayScope.PAGE)
+
+    private val prefs = context.getSharedPreferences("recitation", Context.MODE_PRIVATE)
+    private val _playing = MutableStateFlow<Playing?>(null)
+    private val _paused = MutableStateFlow(false)
+    private val _error = MutableStateFlow<String?>(null)
+    private val _reciterId = MutableStateFlow(
+        prefs.getString("reciterId", null)?.takeIf { id -> reciters.any { it.id == id } } ?: reciters.first().id,
+    )
+    private val _scope = MutableStateFlow(prefs.getInt("scope", 0).coerceIn(0, 2))
+    private val _repeatEach = MutableStateFlow(prefs.getInt("repeatEach", 1).coerceAtLeast(1))
+    private val _rounds = MutableStateFlow(prefs.getInt("rounds", 1).coerceAtLeast(0)) // 0 = nonstop
+
+    val playing: StateFlow<Playing?> = _playing
+    val isPaused: StateFlow<Boolean> = _paused
+    val error: StateFlow<String?> = _error
+    val reciterId: StateFlow<String> = _reciterId
+    val scopeIndex: StateFlow<Int> = _scope
+    val repeatEach: StateFlow<Int> = _repeatEach
+    val rounds: StateFlow<Int> = _rounds
+
+    private val main = MainScope()
+    private var controller: MediaController? = null
+    private var pendingStart: Pair<Int, Int>? = null
+    private var start: Pair<Int, Int>? = null           // where the current recitation began
+    private var active: Reciter? = null
+    private val chunks = ArrayDeque<List<RecitationItem>>()
+    private var appending = false
+    private val timings = HashMap<String, Map<Int, LongRange>>()
+    private val surahNames: Map<Int, String> by lazy { sdk.surahs().associate { it.number to it.nameArabic } }
+
+    val reciter: Reciter get() = Reciters.byId(_reciterId.value)
+
+    /** Connect to the playback service (called when the activity starts). */
+    fun connect() {
+        if (controller != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener({
+            controller = future.get().also { it.addListener(listener) }
+            pendingStart?.let { (s, a) -> pendingStart = null; play(s, a) }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    // MARK: Control
+
+    /** Start reciting at [surah]:[ayah], using the current reciter and repeat settings. */
+    fun play(surah: Int, ayah: Int) {
+        val c = controller ?: run { pendingStart = surah to ayah; connect(); return }
+        val r = reciter
+        active = r
+        start = surah to ayah
+        _error.value = null
+        val list = sdk.playlist(surah, ayah, scopes[_scope.value], r.id, _repeatEach.value, maxOf(_rounds.value, 1))
+        chunks.clear()
+        chunks.addAll(splitBySurah(list))
+        main.launch {
+            val first = chunks.removeFirstOrNull() ?: return@launch
+            val items = mediaItems(first, r) ?: return@launch fail()
+            c.setMediaItems(items)
+            c.prepare()
+            c.play()
+            topUp()
+        }
+    }
+
+    fun pause() { controller?.pause() }
+    fun resume() { controller?.play() }
+    fun togglePause() { if (_paused.value) resume() else pause() }
+    fun next() { controller?.takeIf { it.hasNextMediaItem() }?.seekToNextMediaItem() }
+
+    fun previous() {
+        val c = controller ?: return
+        if (c.currentMediaItemIndex > 0) c.seekTo(c.currentMediaItemIndex - 1, 0) else c.seekTo(0)
+    }
+
+    fun stop() {
+        controller?.run { stop(); clearMediaItems() }
+        chunks.clear()
+        _playing.value = null
+        _paused.value = false
+    }
+
+    fun clearError() { _error.value = null }
+
+    fun setReciter(id: String) = update(_reciterId, id) { putString("reciterId", it) }
+    fun setScope(i: Int) = update(_scope, i.coerceIn(0, 2)) { putInt("scope", it) }
+    fun setRepeatEach(n: Int) = update(_repeatEach, n.coerceAtLeast(1)) { putInt("repeatEach", it) }
+    fun setRounds(n: Int) = update(_rounds, n.coerceAtLeast(0)) { putInt("rounds", it) }
+
+    /** Save a setting; if reciting, carry on from the same āyah with it. */
+    private fun <T> update(flow: MutableStateFlow<T>, value: T, save: android.content.SharedPreferences.Editor.(T) -> Unit) {
+        if (flow.value == value) return
+        flow.value = value
+        prefs.edit().apply { save(value) }.apply()
+        _playing.value?.let { play(it.surah, it.ayah) }
+    }
+
+    // MARK: Queue
+
+    private fun splitBySurah(list: List<RecitationItem>): List<List<RecitationItem>> {
+        val out = mutableListOf<MutableList<RecitationItem>>()
+        for (item in list) {
+            val last = out.lastOrNull()
+            if (last != null && last.last().surah == item.surah) last.add(item) else out.add(mutableListOf(item))
+        }
+        return out
+    }
+
+    /** Queue the next sūrah's āyāt when only a couple remain, so long recitations never run dry. */
+    private fun topUp() {
+        val c = controller ?: return
+        val r = active ?: return
+        if (appending || chunks.isEmpty() || c.mediaItemCount - c.currentMediaItemIndex > 3) return
+        appending = true
+        main.launch {
+            val items = chunks.removeFirstOrNull()?.let { mediaItems(it, r) }
+            appending = false
+            if (items == null) return@launch
+            val endedBefore = c.playbackState == Player.STATE_ENDED
+            val firstNew = c.mediaItemCount
+            c.addMediaItems(items)
+            if (endedBefore) { c.seekTo(firstNew, 0); c.prepare(); c.play() }
+            topUp()
+        }
+    }
+
+    private suspend fun mediaItems(chunk: List<RecitationItem>, r: Reciter): List<MediaItem>? {
+        val spans = if (r.isTimed) timingsFor(r, chunk.first().surah) ?: return null else null
+        return chunk.map { it ->
+            val uri = Uri.parse(it.url)
+            val builder = MediaItem.Builder()
+                .setMediaId("${it.surah}:${it.ayah}:${it.page}")
+                .setUri(uri)
+                .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle("سورة ${surahNames[it.surah] ?: ""} — الآية ${arabicIndic(it.ayah)}")
+                        .setArtist(r.nameArabic)
+                        .setAlbumTitle("مصحف ورش")
+                        .build(),
+                )
+            if (spans != null) {
+                val span = spans[it.ayah] ?: return null
+                builder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(if (it.ayah == 1) 0 else span.first)
+                        .setEndPositionMs(span.last)
+                        .build(),
+                )
+            }
+            builder.build()
+        }
+    }
+
+    /** MP3Quran āyah timings for one sūrah: āyah → start..end (ms). Fetched once per sūrah. */
+    private suspend fun timingsFor(r: Reciter, surah: Int): Map<Int, LongRange>? {
+        val key = "${r.id}/$surah"
+        timings[key]?.let { return it }
+        val parsed = withContext(Dispatchers.IO) {
+            runCatching {
+                val rows = JSONArray(URL(r.timingUrl(surah)).readText())
+                (0 until rows.length()).associate { i ->
+                    val row = rows.getJSONObject(i)
+                    row.getInt("ayah") to (row.getLong("start_time")..row.getLong("end_time"))
+                }
+            }.getOrNull()
+        } ?: return null
+        timings[key] = parsed
+        return parsed
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            _playing.value = mediaItem?.mediaId?.split(":")?.mapNotNull { it.toIntOrNull() }
+                ?.takeIf { it.size == 3 }?.let { (s, a, p) -> Playing(s, a, p) }
+            topUp()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            _paused.value = !playWhenReady && _playing.value != null
+        }
+
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state != Player.STATE_ENDED || chunks.isNotEmpty() || appending) return
+            val s = start
+            if (_rounds.value == 0 && s != null) play(s.first, s.second) else stop()  // nonstop: go round again
+        }
+
+        override fun onPlayerError(error: PlaybackException) = fail()
+    }
+
+    private fun fail() {
+        _error.value = "تعذّر تشغيل التلاوة — تحقّق من الاتصال بالإنترنت."
+        stop()
+    }
+}

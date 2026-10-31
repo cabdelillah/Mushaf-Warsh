@@ -73,7 +73,8 @@ Not used: MP3Quran read 134 (Muḥammad Sāyid) is labelled Warsh but its timing
 
 ## 5. Platform parity and polish
 - iOS: build and run (iOS 17 minimum; the Simulator here needs a CoreSimulator update).
-- Android: the book reader, bookmarks and audio (currently only the sūrah list).
+- ✅ Android: book reader (single page / spread, AGSL page curl, tap-to-select sheet), bookmarks,
+  mutūn, and recitation through a Media3 playback service (notification + lock-screen controls).
 - Night reading (dimmed/sepia pages), page-turn tuning, accessibility.
 
 ## 6. Release readiness

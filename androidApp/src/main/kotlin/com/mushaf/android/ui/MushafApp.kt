@@ -1,0 +1,205 @@
+package com.mushaf.android.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mushaf.android.audio.RecitationController
+import com.mushaf.shared.MushafSdk
+import com.mushaf.shared.domain.Bookmark
+
+sealed interface Screen {
+    data object Home : Screen
+    data class Book(val page: Int, val select: AyahRef? = null) : Screen
+    data object Bookmarks : Screen
+    data object Mutun : Screen
+    data class Matn(val category: Int) : Screen
+}
+
+/** The app: a simple screen stack with the system back gesture. */
+@Composable
+fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? = null, debugFlip: DebugFlip? = null) {
+    val stack = remember { mutableStateListOf<Screen>(Screen.Home).apply { launch?.let { add(it) } } }
+    val open: (Screen) -> Unit = { stack.add(it) }
+    val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    BackHandler(enabled = stack.size > 1) { back() }
+
+    when (val screen = stack.last()) {
+        Screen.Home -> HomeScreen(sdk, open)
+        is Screen.Book -> key(screen) {
+            BookScreen(sdk, recitation, screen.page, screen.select, back, debugFlip.takeIf { screen == launch })
+        }
+        Screen.Bookmarks -> BookmarksScreen(sdk, open, back)
+        Screen.Mutun -> MutunScreen(sdk, open, back)
+        is Screen.Matn -> MatnScreen(sdk, screen.category, back)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Bar(title: String, onBack: (() -> Unit)? = null) {
+    TopAppBar(
+        title = { Text(title) },
+        navigationIcon = {
+            if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Green, titleContentColor = Color.White, navigationIconContentColor = Color.White,
+        ),
+    )
+}
+
+@Composable
+private fun NavRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
+        leadingContent = { Icon(icon, null, tint = Green) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@Composable
+fun HomeScreen(sdk: MushafSdk, open: (Screen) -> Unit) {
+    val surahs = remember { sdk.surahs() }
+    Rtl {
+        Scaffold(topBar = { Bar("ورش") }) { padding ->
+            LazyColumn(contentPadding = padding) {
+                item { NavRow(Icons.AutoMirrored.Filled.MenuBook, "المصحف") { open(Screen.Book(1)) } }
+                item { NavRow(Icons.Filled.Bookmarks, "العلامات") { open(Screen.Bookmarks) } }
+                item { NavRow(Icons.AutoMirrored.Filled.LibraryBooks, "متون التجويد والقراءات") { open(Screen.Mutun) } }
+                item {
+                    Text("السور", color = Green, style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
+                }
+                items(surahs, key = { it.number }) { s ->
+                    ListItem(
+                        headlineContent = { Text(s.nameArabic, fontSize = 20.sp) },
+                        leadingContent = { Text(arabicIndic(s.number), color = Color.Gray) },
+                        // Opens the book at the page this sūrah begins on.
+                        modifier = Modifier.clickable { open(Screen.Book(sdk.pageForSurah(s.number))) },
+                    )
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+/** Saved āyāt and pages, newest first. Tap to open the book there; the bin removes one. */
+@Composable
+fun BookmarksScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) {
+    var items by remember { mutableStateOf(sdk.bookmarks()) }
+    val names = remember { sdk.surahs().associate { it.number to it.nameArabic } }
+    Rtl {
+        Scaffold(topBar = { Bar("العلامات", onBack) }) { padding ->
+            LazyColumn(contentPadding = padding) {
+                if (items.isEmpty()) {
+                    item {
+                        Text(
+                            "لا توجد علامات بعد. اضغط على آية ثم «حفظ علامة»، أو على الشريط في أعلى المصحف لحفظ الصفحة.",
+                            color = Color.Gray, modifier = Modifier.padding(20.dp),
+                        )
+                    }
+                }
+                items(items, key = Bookmark::id) { b ->
+                    ListItem(
+                        headlineContent = {
+                            Text(if (b.isPage) "صفحة ${arabicIndic(b.page)}"
+                                 else "سورة ${names[b.surah] ?: ""} · الآية ${arabicIndic(b.ayah)}")
+                        },
+                        supportingContent = { if (!b.isPage) Text("صفحة ${arabicIndic(b.page)}") },
+                        leadingContent = {
+                            Icon(if (b.isPage) Icons.Filled.Bookmark else Icons.Filled.FormatQuote, null, tint = Green)
+                        },
+                        trailingContent = {
+                            IconButton(onClick = {
+                                sdk.removeBookmark(b.page, b.surah, b.ayah)
+                                items = sdk.bookmarks()
+                            }) { Icon(Icons.Filled.Delete, "حذف") }
+                        },
+                        modifier = Modifier.clickable {
+                            open(Screen.Book(b.page, if (b.isPage) null else AyahRef(b.surah, b.ayah, b.page)))
+                        },
+                    )
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MutunScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) {
+    val mutun = remember { sdk.mutun() }
+    Rtl {
+        Scaffold(topBar = { Bar("المتون", onBack) }) { padding ->
+            LazyColumn(contentPadding = padding) {
+                items(mutun, key = { it.category }) { m ->
+                    ListItem(
+                        headlineContent = { Text(m.title, fontSize = 20.sp) },
+                        supportingContent = { Text("${arabicIndic(m.abyatCount)} بيت") },
+                        modifier = Modifier.clickable { open(Screen.Matn(m.category)) },
+                    )
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+/** A matn as couplets: each bayt's two hemistichs side by side, right to left. */
+@Composable
+fun MatnScreen(sdk: MushafSdk, category: Int, onBack: () -> Unit) {
+    val abyat = remember { sdk.abyat(category) }
+    val title = remember { sdk.mutun().firstOrNull { it.category == category }?.title ?: "المتن" }
+    Rtl {
+        Scaffold(topBar = { Bar(title, onBack) }) { padding ->
+            LazyColumn(contentPadding = padding) {
+                items(abyat, key = { it.number }) { b ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(b.first, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                        Text(b.second, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
