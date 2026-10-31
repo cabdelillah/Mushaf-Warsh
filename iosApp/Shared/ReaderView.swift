@@ -1,0 +1,763 @@
+import SwiftUI
+import ImageIO
+import Shared
+
+// MARK: - Helpers
+
+func arabicIndic(_ n: Int) -> String {
+    let map: [Character: Character] = [
+        "0": "٠", "1": "١", "2": "٢", "3": "٣", "4": "٤",
+        "5": "٥", "6": "٦", "7": "٧", "8": "٨", "9": "٩",
+    ]
+    return String(String(n).map { map[$0] ?? $0 })
+}
+
+/// An āyah on screen. `page` is where it was tapped (0 if unknown, e.g. opened from elsewhere).
+struct AyahRef: Hashable { let surah: Int32; let ayah: Int32; var page: Int32 = 0 }
+
+/// Base URL for the Warsh HD page images.
+/// DEV-ONLY: KFGQPC proprietary pages served from the source app's R2 bucket — never ship this.
+private let hdPageBase = "https://pub-2c9250476682477b9396d119c306fa11.r2.dev/warshHDAzra9"
+private let hdPageCount = 604
+private let pageAspect: CGFloat = 2520.0 / 3858.0 // width / height
+
+// MARK: - Root: sūrah index into the book
+
+struct ReaderView: View {
+    private let sdk: MushafSdk
+    @State private var path: [Route] = ReaderView.launchPath()
+
+    /// DEBUG: `-openPage N` launches straight into the book at page N (for testing without clicks).
+    private static func launchPath() -> [Route] {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-openPage"), i + 1 < args.count, let p = Int(args[i + 1]) {
+            return [.book(p)]
+        }
+        if args.contains("-openBookmarks") { return [.bookmarks] }
+        #endif
+        return []
+    }
+
+    init() {
+        let reader = ResourceReader()
+        sdk = MushafSdk(
+            driverFactory: DatabaseDriverFactory(),
+            ayatText: reader.readText(name: "quran-warsh.txt"),
+            surahsText: reader.readText(name: "quran-surahs.txt"),
+            mutunText: reader.readText(name: "mutun.tsv"),
+            glyphsText: reader.readText(name: "glyphs.tsv")
+        )
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                Section {
+                    NavigationLink(value: Route.book(1)) {
+                        Label("المصحف", systemImage: "book")
+                    }
+                    NavigationLink(value: Route.mutun) {
+                        Label("متون التجويد والقراءات", systemImage: "text.book.closed")
+                    }
+                    NavigationLink(value: Route.bookmarks) {
+                        Label("العلامات", systemImage: "bookmark")
+                    }
+                }
+                Section("السور") {
+                    ForEach(sdk.surahs(), id: \.number) { surah in
+                        // Open the book at the page this sūrah begins on.
+                        NavigationLink(value: Route.book(Int(sdk.pageForSurah(surah: surah.number)))) {
+                            HStack {
+                                Text("\(surah.number)").foregroundStyle(.secondary)
+                                Spacer()
+                                Text(surah.nameArabic).font(.title3)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("ورش")
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .book(let p, let sel): BookView(sdk: sdk, startPage: p, select: sel)
+                case .bookmarks: BookmarksView(sdk: sdk)
+                case .mutun: MutunListView(sdk: sdk)
+                case .matn(let c): MatnView(sdk: sdk, category: c)
+                }
+            }
+        }
+        #if DEBUG
+        .task { await debugSnapshotIfRequested() }
+        #endif
+    }
+
+    #if DEBUG
+    /// DEBUG: `-snapshot <path.png>` renders the book (honouring `-openPage` / `-flip` / `-select`)
+    /// to a PNG after the pages have loaded — lets the reader be inspected without a visible screen.
+    private func debugSnapshotIfRequested() async {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-snapshot"), i + 1 < args.count else { return }
+        let out = URL(fileURLWithPath: args[i + 1])
+        var start = 1
+        if let j = args.firstIndex(of: "-openPage"), j + 1 < args.count, let p = Int(args[j + 1]) { start = p }
+        try? await Task.sleep(for: .seconds(8))
+        let size = CGSize(width: 1400, height: 900)
+        let renderer = ImageRenderer(content: BookView(sdk: sdk, startPage: start).debugBook(size: size))
+        renderer.scale = 1
+        guard let cg = renderer.cgImage,
+              let dest = CGImageDestinationCreateWithURL(out as CFURL, "public.png" as CFString, 1, nil)
+        else { return }
+        CGImageDestinationAddImage(dest, cg, nil)
+        CGImageDestinationFinalize(dest)
+    }
+    #endif
+}
+
+private enum Route: Hashable {
+    case book(Int, AyahRef? = nil)   // page, and optionally an āyah to open selected
+    case bookmarks
+    case mutun
+    case matn(Int32)
+}
+
+// MARK: - Book: pages turn like an Arabic book
+
+struct BookView: View {
+    let sdk: MushafSdk
+    @State private var page: Int
+    @State private var turnDir = 0            // 0 idle · 1 forward · -1 back
+    @State private var progress: Double = 0   // 0…1 through the current turn
+    @State private var tilt: Double = 0.12    // fold tilt: + top corner leads, − bottom corner leads
+    @State private var animating = false
+    @State private var selected: AyahRef?
+    @State private var bookmarkVersion = 0    // bumped on toggle so the ribbon redraws
+    @State private var containerSize = CGSize(width: 800, height: 600)
+    #if os(macOS)
+    @State private var scrollMonitor: Any?
+    @State private var scrollTotal: CGFloat = 0
+    #endif
+
+    init(sdk: MushafSdk, startPage: Int, select: AyahRef? = nil) {
+        self.sdk = sdk
+        _page = State(initialValue: min(max(1, startPage), hdPageCount))
+        _selected = State(initialValue: select ?? BookView.launchSelection())
+        #if DEBUG
+        if let flip = BookView.launchFlip() {
+            _turnDir = State(initialValue: flip.dir)
+            _progress = State(initialValue: flip.progress)
+        }
+        #endif
+    }
+
+    /// DEBUG: `-select S:A` opens with that āyah selected (for testing the side panel without clicks).
+    private static func launchSelection() -> AyahRef? {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-select"), i + 1 < args.count {
+            let parts = args[i + 1].split(separator: ":").compactMap { Int32($0) }
+            if parts.count == 2 { return AyahRef(surah: parts[0], ayah: parts[1]) }
+        }
+        #endif
+        return nil
+    }
+
+    #if DEBUG
+    /// DEBUG: `-flip D:P` freezes a turn mid-way (D = 1 forward / -1 back, P = 0…1) to inspect it.
+    private static func launchFlip() -> (dir: Int, progress: Double)? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-flip"), i + 1 < args.count else { return nil }
+        let parts = args[i + 1].split(separator: ":")
+        guard parts.count == 2, let d = Int(parts[0]), let p = Double(parts[1]) else { return nil }
+        return (d, p)
+    }
+    #endif
+
+    // MARK: Spread geometry
+
+    /// Wide windows show a two-page spread, like an open book; narrow ones show one page.
+    private func isSpread(_ size: CGSize) -> Bool { size.width >= size.height * 1.1 }
+    private var spread: Bool { isSpread(containerSize) }
+    private var step: Int { spread ? 2 : 1 }
+
+    /// First page of the unit on screen. In a spread that is the odd (right-hand) page,
+    /// paired with the following even page on the left, as in a printed muṣḥaf.
+    private var current: Int { spread && page % 2 == 0 ? page - 1 : page }
+    private var canGoNext: Bool { current + step <= hdPageCount }
+    private var canGoPrev: Bool { current - step >= 1 }
+
+    /// Size of one page in the current layout.
+    private func pageSize(_ size: CGSize) -> CGSize {
+        let w = isSpread(size)
+            ? min(size.width / 2, size.height * pageAspect)
+            : min(size.width, size.height * pageAspect)
+        return CGSize(width: w, height: w / pageAspect)
+    }
+
+    private var pageLabel: String {
+        if spread, current + 1 <= hdPageCount {
+            return "صفحة \(arabicIndic(current))–\(arabicIndic(current + 1)) / \(arabicIndic(hdPageCount))"
+        }
+        return "صفحة \(arabicIndic(current)) / \(arabicIndic(hdPageCount))"
+    }
+
+    private var panelShown: Binding<Bool> {
+        Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })
+    }
+
+    /// The toolbar ribbon marks the right-hand (odd) page of a spread, or the single page shown.
+    private var pageMarked: Bool {
+        _ = bookmarkVersion
+        return sdk.isBookmarked(page: Int32(current), surah: 0, ayah: 0)
+    }
+
+    private func togglePageBookmark() {
+        _ = sdk.toggleBookmark(page: Int32(current), surah: 0, ayah: 0)
+        bookmarkVersion += 1
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            book(in: geo.size)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { v in follow(v.translation.width, grabY: v.startLocation.y) }
+                        .onEnded { _ in release() }
+                )
+                .onAppear { containerSize = geo.size }
+                .onChange(of: geo.size) { _, new in containerSize = new }
+        }
+        .clipped()
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.leftArrow) { turn(1); return .handled }    // next page lies to the left
+        .onKeyPress(.rightArrow) { turn(-1); return .handled }
+        .onAppear { PageImages.shared.prefetch(around: current) }
+        .onChange(of: page) { _, _ in PageImages.shared.prefetch(around: current) }
+        #if os(macOS)
+        .onAppear { installTrackpadSwipe() }
+        .onDisappear { removeTrackpadSwipe() }
+        #endif
+        .inspector(isPresented: panelShown) {
+            if let ref = selected { AyahPanel(sdk: sdk, ref: ref) }
+        }
+        .navigationTitle("مصحف ورش")
+        .toolbar {
+            ToolbarItemGroup {
+                Button { turn(1) } label: { Image(systemName: "chevron.left") }.disabled(!canGoNext)
+                Text(pageLabel).font(.caption).monospacedDigit()
+                Button { turn(-1) } label: { Image(systemName: "chevron.right") }.disabled(!canGoPrev)
+                Button { togglePageBookmark() } label: {
+                    Image(systemName: pageMarked ? "bookmark.fill" : "bookmark")
+                }
+                .help(pageMarked ? "إزالة علامة الصفحة" : "علامة على هذه الصفحة")
+            }
+        }
+    }
+
+    // MARK: Rendering
+
+    @ViewBuilder
+    private func pageView(_ n: Int, _ size: CGSize) -> some View {
+        if BookView.testPattern {
+            TestCard(n: n, size: size)
+        } else if n >= 1 && n <= hdPageCount {
+            MushafPage(sdk: sdk, page: n, size: size, selected: $selected)
+        } else {
+            Color(white: 0.97).frame(width: size.width, height: size.height) // blank paper
+        }
+    }
+
+    @ViewBuilder
+    private func book(in size: CGSize) -> some View {
+        let ps = pageSize(size)
+        if isSpread(size) {
+            // Screen slots: left = even page, right = odd page. During a turn the slot the
+            // leaf lifts off already shows what lies underneath.
+            let left = turnDir == 1 ? current + 3 : current + 1
+            let right = turnDir == -1 ? current - 2 : current
+            ZStack {
+                HStack(spacing: 0) {
+                    pageView(left, ps)
+                    pageView(right, ps)
+                }
+                .overlay(spineShade(height: ps.height))
+                if turnDir == 1 {
+                    // Forward: the left page curls up and over the spine onto the right.
+                    CurlingLeaf(progress: progress, tilt: tilt, pageSize: ps,
+                                front: pageView(current + 1, ps), back: pageView(current + 2, ps))
+                } else if turnDir == -1 {
+                    // Back: the right page curls over the spine onto the left — the forward
+                    // curl seen in a mirror, with the pages pre-mirrored so they read correctly.
+                    CurlingLeaf(progress: progress, tilt: tilt, pageSize: ps,
+                                front: pageView(current, ps).scaleEffect(x: -1, y: 1),
+                                back: pageView(current - 1, ps).scaleEffect(x: -1, y: 1))
+                        .scaleEffect(x: -1, y: 1)
+                }
+            }
+            .environment(\.layoutDirection, .leftToRight) // even page stays on the left
+            .frame(width: size.width, height: size.height)
+        } else {
+            // Single page, bound on its right edge like an Arabic book.
+            ZStack {
+                pageView(turnDir == 1 ? current + 1 : current, ps)
+                if turnDir == 1 {
+                    // The page's left edge lifts and curls away over its right-hand binding.
+                    CurlingLeaf(progress: progress, tilt: tilt, pageSize: ps,
+                                front: pageView(current, ps), back: paper(ps))
+                        .offset(x: ps.width / 2)
+                } else if turnDir == -1 {
+                    // The previous page curls back down onto this one.
+                    CurlingLeaf(progress: 1 - progress, tilt: tilt, pageSize: ps,
+                                front: pageView(current - 1, ps), back: paper(ps))
+                        .offset(x: ps.width / 2)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+        }
+    }
+
+    /// DEBUG: `-testPattern` draws numbered cards instead of page images, to check the turn's geometry.
+    static let testPattern: Bool = {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("-testPattern")
+        #else
+        return false
+        #endif
+    }()
+
+    #if DEBUG
+    /// DEBUG: the bare page drawing, without focus, toolbar or inspector, so it renders offscreen.
+    func debugBook(size: CGSize) -> some View {
+        book(in: size).frame(width: size.width, height: size.height)
+    }
+    #endif
+
+    private func paper(_ size: CGSize) -> some View {
+        Color(white: 0.96).frame(width: size.width, height: size.height)
+    }
+
+    /// Soft shadow in the gutter where the two pages meet.
+    private func spineShade(height: CGFloat) -> some View {
+        LinearGradient(stops: [.init(color: .clear, location: 0),
+                               .init(color: .black.opacity(0.14), location: 0.5),
+                               .init(color: .clear, location: 1)],
+                       startPoint: .leading, endPoint: .trailing)
+            .frame(width: 40, height: height)
+            .allowsHitTesting(false)
+    }
+
+    // MARK: Turning
+
+    /// Horizontal finger travel for a full turn.
+    private var travel: CGFloat { pageSize(containerSize).width * (spread ? 1.6 : 1.0) }
+
+    /// Track the finger. Arabic book: moving right turns forward, moving left turns back.
+    private func follow(_ dx: CGFloat, grabY: CGFloat? = nil) {
+        guard !animating else { return }
+        let dir = dx > 0 ? 1 : (dx < 0 ? -1 : 0)
+        guard dir != 0, dir == 1 ? canGoNext : canGoPrev else {
+            turnDir = 0; progress = 0
+            return
+        }
+        if turnDir != dir {
+            turnDir = dir
+            selected = nil
+            // Grab near the top and the top corner leads; near the bottom, the bottom corner does.
+            if let y = grabY, containerSize.height > 0 {
+                tilt = Double(0.5 - min(max(y / containerSize.height, 0), 1)) * 0.3
+            } else {
+                tilt = 0.12
+            }
+        }
+        progress = min(1, Double(abs(dx) / travel))
+    }
+
+    /// Let go: finish the turn if it is past a third of the way, otherwise let the page fall back.
+    private func release() {
+        guard !animating, turnDir != 0 else { return }
+        finish(to: progress > 0.33 ? 1 : 0)
+    }
+
+    private func turn(_ delta: Int) {
+        guard !animating, delta > 0 ? canGoNext : canGoPrev else { return }
+        selected = nil
+        tilt = 0.12
+        turnDir = delta
+        progress = 0
+        // Start on the next runloop so the new leaf exists before it animates.
+        DispatchQueue.main.async { finish(to: 1) }
+    }
+
+    private func finish(to target: Double) {
+        animating = true
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
+            progress = target
+        } completion: {
+            if target == 1 { page = current + turnDir * step }
+            turnDir = 0
+            progress = 0
+            animating = false
+        }
+    }
+
+    #if os(macOS)
+    /// A two-finger trackpad swipe arrives as scroll-wheel events, not a drag. Feed its horizontal
+    /// movement into the same turn, and finish it when the fingers lift.
+    private func installTrackpadSwipe() {
+        guard scrollMonitor == nil else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard event.momentumPhase.isEmpty, !animating else { return event } // ignore inertia
+            if event.phase.contains(.began) { scrollTotal = 0 }
+            if event.phase.contains(.began) || event.phase.contains(.changed) {
+                guard abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) || scrollTotal != 0 else { return event }
+                scrollTotal += event.scrollingDeltaX
+                follow(scrollTotal)
+                return nil
+            }
+            if event.phase.contains(.ended) || event.phase.contains(.cancelled), scrollTotal != 0 {
+                release()
+                scrollTotal = 0
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeTrackpadSwipe() {
+        if let m = scrollMonitor { NSEvent.removeMonitor(m) }
+        scrollMonitor = nil
+    }
+    #endif
+}
+
+/// DEBUG stand-in for a page: its number on a colour of its own, with each edge labelled.
+struct TestCard: View {
+    let n: Int
+    let size: CGSize
+    var body: some View {
+        ZStack {
+            Color(hue: Double((n * 37) % 100) / 100, saturation: 0.45, brightness: 0.95)
+            Text("\(n)").font(.system(size: size.height * 0.3, weight: .bold))
+            VStack {
+                HStack { Text("L").font(.largeTitle.bold()); Spacer(); Text("R").font(.largeTitle.bold()) }
+                Spacer()
+            }
+            .padding(12)
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .frame(width: size.width, height: size.height)
+        .border(Color.black, width: 2)
+    }
+}
+
+/// A page curling over its binding like paper, drawn by the `pageCurl` Metal shader.
+/// The view is two pages wide — front on the left, back on the right — so the curled-over part
+/// can land on the neighbouring page. Animatable, so the shader gets a fresh `progress` each frame.
+struct CurlingLeaf<Front: View, Back: View>: View, Animatable {
+    var progress: Double
+    let tilt: Double
+    let pageSize: CGSize
+    let front: Front
+    let back: Back
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            front
+            back
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .frame(width: pageSize.width * 2, height: pageSize.height)
+        .layerEffect(
+            ShaderLibrary.pageCurl(.float(progress), .float(pageSize.width),
+                                   .float(pageSize.height), .float(tilt)),
+            maxSampleOffset: CGSize(width: pageSize.width * 2, height: 0)
+        )
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Page images
+
+/// Downloads, downsamples and keeps nearby page images in memory so a turn never shows a
+/// spinner under the lifting page. Bounded to a few pages either side of where you're reading.
+@MainActor
+final class PageImages: ObservableObject {
+    static let shared = PageImages()
+
+    @Published private var images: [Int: CGImage] = [:]
+    private var inFlight: Set<Int> = []
+    private var focus = 1
+    private let keep = 16
+    private let maxPixel = 2200 // plenty for a page on screen; ~11 MB decoded instead of ~39 MB
+
+    func image(_ page: Int) -> CGImage? { images[page] }
+
+    /// Warm the pages a turn in either direction will reveal.
+    func prefetch(around page: Int) {
+        focus = page
+        for p in (page - 2)...(page + 5) { want(p) }
+        trim()
+    }
+
+    func want(_ page: Int) {
+        guard page >= 1, page <= hdPageCount, images[page] == nil, !inFlight.contains(page),
+              let url = URL(string: "\(hdPageBase)/\(page).jpg") else { return }
+        inFlight.insert(page)
+        let maxPixel = maxPixel
+        Task {
+            let cg = await Self.download(url, maxPixel: maxPixel)
+            inFlight.remove(page)
+            if let cg {
+                images[page] = cg
+                trim()
+            }
+        }
+    }
+
+    private func trim() {
+        guard images.count > keep else { return }
+        let far = images.keys.sorted { abs($0 - focus) > abs($1 - focus) }
+        for p in far.prefix(images.count - keep) { images[p] = nil }
+    }
+
+    nonisolated private static func download(_ url: URL, maxPixel: Int) async -> CGImage? {
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
+/// Side panel for the tapped āyah: its text and place in the muṣḥaf.
+struct AyahPanel: View {
+    let sdk: MushafSdk
+    let ref: AyahRef
+    @State private var marked = false
+
+    var body: some View {
+        let surahName = sdk.surahs().first { $0.number == ref.surah }?.nameArabic ?? ""
+        let text = sdk.ayahs(surah: ref.surah).first { $0.number == ref.ayah }?.text ?? ""
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("سورة \(surahName)").font(.title2.bold())
+                Text("الآية \(arabicIndic(Int(ref.ayah)))").foregroundStyle(.secondary)
+                Divider()
+                Text(text)
+                    .font(WarshFont.postScriptName.map { .custom($0, size: 26) } ?? .system(size: 24))
+                    .lineSpacing(10)
+                    .textSelection(.enabled)
+                HStack(spacing: 12) {
+                    Button { marked = sdk.toggleBookmark(page: page, surah: ref.surah, ayah: ref.ayah) } label: {
+                        Label(marked ? "إزالة العلامة" : "حفظ علامة",
+                              systemImage: marked ? "bookmark.fill" : "bookmark")
+                    }
+                    Button { copy(text) } label: { Label("نسخ الآية", systemImage: "doc.on.doc") }
+                }
+                Text("التفسير والتلاوة — قريبًا").font(.footnote).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+        .environment(\.layoutDirection, .rightToLeft)
+        .inspectorColumnWidth(min: 260, ideal: 320, max: 440)
+        .onAppear { refreshMark() }
+        .onChange(of: ref) { _, _ in refreshMark() }
+    }
+
+    /// The page this āyah sits on: where it was tapped, or looked up when opened another way.
+    private var page: Int32 {
+        if ref.page != 0 { return ref.page }
+        return sdk.ayahs(surah: ref.surah).first { $0.number == ref.ayah }?.page ?? 0
+    }
+
+    private func refreshMark() {
+        marked = sdk.isBookmarked(page: page, surah: ref.surah, ayah: ref.ayah)
+    }
+
+    private func copy(_ s: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+        #else
+        UIPasteboard.general.string = s
+        #endif
+    }
+}
+
+/// One mushaf page: HD image fitted to the viewport + tap-to-select āyah overlay.
+struct MushafPage: View {
+    let sdk: MushafSdk
+    let page: Int
+    let size: CGSize
+    @Binding var selected: AyahRef?
+    @ObservedObject private var images = PageImages.shared
+
+    private var boxes: [GlyphBox] { sdk.glyphsForPage(page: Int32(page)) }
+
+    // Fitted image rect inside `size`.
+    private var fit: (w: CGFloat, h: CGFloat, ox: CGFloat, oy: CGFloat) {
+        let containerAspect = size.width / size.height
+        let w: CGFloat, h: CGFloat
+        if containerAspect < pageAspect { // width-constrained
+            w = size.width; h = w / pageAspect
+        } else {                          // height-constrained
+            h = size.height; w = h * pageAspect
+        }
+        return (w, h, (size.width - w) / 2, (size.height - h) / 2)
+    }
+
+    private func rect(_ b: GlyphBox) -> CGRect {
+        let f = fit
+        let s = f.w / CGFloat(GlyphBox.companion.REF_WIDTH)
+        return CGRect(
+            x: f.ox + (CGFloat(b.minX) - CGFloat(GlyphBox.companion.REF_MIN_X)) * s,
+            y: f.oy + CGFloat(b.minY) * s,
+            width: CGFloat(b.maxX - b.minX) * s,
+            height: CGFloat(b.maxY - b.minY) * s
+        )
+    }
+
+    var body: some View {
+        let f = fit
+        let pageBoxes = boxes
+        ZStack(alignment: .topLeading) {
+            Color(white: 0.98)
+            if let cg = images.image(page) {
+                Image(decorative: cg, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: f.w, height: f.h)
+                    .offset(x: f.ox, y: f.oy)
+            } else {
+                ProgressView()
+                    .frame(width: f.w, height: f.h)
+                    .offset(x: f.ox, y: f.oy)
+                    .onAppear { images.want(page) }
+            }
+            if let sel = selected {
+                ForEach(Array(pageBoxes.enumerated()), id: \.offset) { _, b in
+                    if b.surah == sel.surah, b.ayah == sel.ayah {
+                        let r = rect(b)
+                        Rectangle().fill(Color.yellow.opacity(0.28))
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
+                    }
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .environment(\.layoutDirection, .leftToRight) // keep tap/overlay coords stable
+        .highPriorityGesture(
+            SpatialTapGesture().onEnded { ev in
+                selected = pageBoxes.first { rect($0).contains(ev.location) }
+                    .map { AyahRef(surah: $0.surah, ayah: $0.ayah, page: Int32(page)) }
+            }
+        )
+    }
+}
+
+// MARK: - Bookmarks
+
+/// Saved āyāt and pages, newest first. Tap to open the book there; swipe or right-click to remove.
+struct BookmarksView: View {
+    let sdk: MushafSdk
+    @State private var items: [Bookmark] = []
+    @State private var surahNames: [Int32: String] = [:]
+
+    var body: some View {
+        List {
+            if items.isEmpty {
+                Text("لا توجد علامات بعد. اضغط على آية ثم «حفظ علامة»، أو على الشريط في أعلى المصحف لحفظ الصفحة.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(items, id: \.id) { b in
+                NavigationLink(value: Route.book(Int(b.page), b.isPage ? nil
+                                                 : AyahRef(surah: b.surah, ayah: b.ayah, page: b.page))) {
+                    row(b)
+                }
+                .swipeActions { deleteButton(b) }
+                .contextMenu { deleteButton(b) }
+            }
+        }
+        .environment(\.layoutDirection, .rightToLeft)
+        .navigationTitle("العلامات")
+        .onAppear { reload() }
+    }
+
+    @ViewBuilder
+    private func row(_ b: Bookmark) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: b.isPage ? "bookmark.fill" : "text.quote").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                if b.isPage {
+                    Text("صفحة \(arabicIndic(Int(b.page)))")
+                } else {
+                    Text("سورة \(surahNames[b.surah] ?? "") · الآية \(arabicIndic(Int(b.ayah)))")
+                    Text("صفحة \(arabicIndic(Int(b.page)))").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func deleteButton(_ b: Bookmark) -> some View {
+        Button(role: .destructive) {
+            sdk.removeBookmark(page: b.page, surah: b.surah, ayah: b.ayah)
+            reload()
+        } label: {
+            Label("حذف", systemImage: "trash")
+        }
+    }
+
+    private func reload() {
+        items = sdk.bookmarks()
+        if surahNames.isEmpty {
+            surahNames = Dictionary(uniqueKeysWithValues: sdk.surahs().map { ($0.number, $0.nameArabic) })
+        }
+    }
+}
+
+// MARK: - Tajwīd / qirāʾāt mutūn
+
+struct MutunListView: View {
+    let sdk: MushafSdk
+    var body: some View {
+        List(sdk.mutun(), id: \.category) { matn in
+            NavigationLink(value: Route.matn(matn.category)) {
+                HStack {
+                    Text(matn.title).font(.title3)
+                    Spacer()
+                    Text("\(arabicIndic(Int(matn.abyatCount))) بيت").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("المتون")
+    }
+}
+
+struct MatnView: View {
+    let sdk: MushafSdk
+    let category: Int32
+    var body: some View {
+        List(sdk.abyat(category: category), id: \.number) { bayt in
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(bayt.first).frame(maxWidth: .infinity, alignment: .trailing)
+                Text(bayt.second).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.system(size: 22))
+            .environment(\.layoutDirection, .rightToLeft)
+        }
+        .navigationTitle(sdk.mutun().first { $0.category == category }?.title ?? "المتن")
+    }
+}

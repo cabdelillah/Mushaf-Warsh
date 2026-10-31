@@ -1,0 +1,40 @@
+# Gradle / Android
+.gradle/
+build/
+local.properties
+*.iml
+captures/
+
+# IDEs
+.idea/
+.fleet/
+*.hprof
+
+# Kotlin/Native
+.kotlin/
+
+# Xcode
+iosApp/**/xcuserdata/
+iosApp/**/*.xcworkspace/xcuserdata/
+iosApp/Mushaf.xcodeproj/
+DerivedData/
+*.xcuserstate
+
+# macOS
+.DS_Store
+
+# ---- Licensed content kept LOCAL until written permission ----
+# KFGQPC Warsh pages/fonts: dev-only, never committed, never in a release build.
+rendering-assets/kfgqpc/
+**/kfgqpc-local/
+# KFGQPC-derived Warsh text (extracted locally for testing): never committed.
+**/quran-warsh.txt
+**/quran-surahs.txt
+iosApp/Resources/
+# KFGQPC Warsh font: dev-only, never committed, never in a release build.
+**/UthmanicWarshV21East.ttf
+**/fonts/UthmanicWarshV21East.ttf
+# Mutūn text extracted from the KFGQPC app DB (classical/PD, but their digitization): local only.
+**/mutun.tsv
+# Glyph bounding boxes extracted from the KFGQPC ayainfo.db: local only.
+**/glyphs.tsv

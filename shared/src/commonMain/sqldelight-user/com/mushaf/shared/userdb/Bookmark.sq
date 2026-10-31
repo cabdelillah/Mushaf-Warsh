@@ -1,0 +1,21 @@
+-- A saved place. An āyah bookmark records the page it sits on; a page bookmark has surah = ayah = 0.
+CREATE TABLE bookmark (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  page INTEGER NOT NULL,
+  surah INTEGER NOT NULL DEFAULT 0,
+  ayah INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX bookmark_place ON bookmark(page, surah, ayah);
+
+allBookmarks:
+SELECT id, page, surah, ayah FROM bookmark ORDER BY id DESC;
+
+countBookmark:
+SELECT count(*) FROM bookmark WHERE page = ? AND surah = ? AND ayah = ?;
+
+insertBookmark:
+INSERT OR IGNORE INTO bookmark(page, surah, ayah) VALUES (?, ?, ?);
+
+deleteBookmark:
+DELETE FROM bookmark WHERE page = ? AND surah = ? AND ayah = ?;

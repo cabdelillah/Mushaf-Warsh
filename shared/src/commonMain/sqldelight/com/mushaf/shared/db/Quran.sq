@@ -1,0 +1,89 @@
+CREATE TABLE surah (
+  number INTEGER NOT NULL PRIMARY KEY,
+  nameArabic TEXT NOT NULL,
+  nameTranslit TEXT NOT NULL,
+  ayahCount INTEGER NOT NULL
+);
+
+CREATE TABLE ayah (
+  surah INTEGER NOT NULL,
+  number INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  narration TEXT NOT NULL,
+  page INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (surah, number, narration)
+);
+
+CREATE INDEX ayah_surah_narration ON ayah(surah, narration);
+CREATE INDEX ayah_page_narration ON ayah(narration, page);
+
+CREATE TABLE matn (
+  category INTEGER NOT NULL,
+  bayt INTEGER NOT NULL,
+  first TEXT NOT NULL,
+  second TEXT NOT NULL,
+  PRIMARY KEY (category, bayt)
+);
+
+CREATE TABLE glyph (
+  page INTEGER NOT NULL,
+  surah INTEGER NOT NULL,
+  ayah INTEGER NOT NULL,
+  minX INTEGER NOT NULL,
+  maxX INTEGER NOT NULL,
+  minY INTEGER NOT NULL,
+  maxY INTEGER NOT NULL
+);
+
+CREATE INDEX glyph_page ON glyph(page);
+
+countAyahs:
+SELECT count(*) FROM ayah;
+
+pageCount:
+SELECT coalesce(max(page), 0) FROM ayah;
+
+firstPageOfSurah:
+SELECT coalesce(min(page), 1) FROM ayah WHERE surah = ? AND narration = ?;
+
+insertAyah:
+INSERT OR REPLACE INTO ayah(surah, number, text, narration, page) VALUES (?, ?, ?, ?, ?);
+
+ayahsBySurah:
+SELECT surah, number, text, narration, page
+FROM ayah
+WHERE surah = ? AND narration = ?
+ORDER BY number;
+
+ayahsByPage:
+SELECT surah, number, text, narration, page
+FROM ayah
+WHERE narration = ? AND page = ?
+ORDER BY surah, number;
+
+insertSurah:
+INSERT OR REPLACE INTO surah(number, nameArabic, nameTranslit, ayahCount) VALUES (?, ?, ?, ?);
+
+allSurahs:
+SELECT number, nameArabic, nameTranslit, ayahCount FROM surah ORDER BY number;
+
+countMatn:
+SELECT count(*) FROM matn;
+
+insertBayt:
+INSERT OR REPLACE INTO matn(category, bayt, first, second) VALUES (?, ?, ?, ?);
+
+mutunCategories:
+SELECT category, count(*) AS abyatCount FROM matn GROUP BY category ORDER BY category;
+
+abyatByCategory:
+SELECT category, bayt, first, second FROM matn WHERE category = ? ORDER BY bayt;
+
+countGlyphs:
+SELECT count(*) FROM glyph;
+
+insertGlyph:
+INSERT INTO glyph(page, surah, ayah, minX, maxX, minY, maxY) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+glyphsByPage:
+SELECT page, surah, ayah, minX, maxX, minY, maxY FROM glyph WHERE page = ?;

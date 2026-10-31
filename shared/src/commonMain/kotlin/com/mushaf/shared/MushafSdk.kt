@@ -1,0 +1,61 @@
+package com.mushaf.shared
+
+import com.mushaf.shared.data.BookmarkRepository
+import com.mushaf.shared.data.DatabaseDriverFactory
+import com.mushaf.shared.data.QuranRepository
+import com.mushaf.shared.data.SqlDelightQuranRepository
+import com.mushaf.shared.domain.Ayah
+import com.mushaf.shared.domain.Bayt
+import com.mushaf.shared.domain.Bookmark
+import com.mushaf.shared.domain.GlyphBox
+import com.mushaf.shared.domain.Matn
+import com.mushaf.shared.domain.Surah
+
+/**
+ * Single entry point for the native UIs. Pass the bundled seed files (read via platform
+ * [com.mushaf.shared.data.ResourceReader]) to populate the DB on first run.
+ *   - Android: `MushafSdk(DatabaseDriverFactory(ctx), ayat, surahs, mutun, glyphs)`
+ *   - Swift:   `MushafSdk(driverFactory:ayatText:surahsText:mutunText:glyphsText:)`
+ */
+class MushafSdk(
+    driverFactory: DatabaseDriverFactory,
+    ayatText: String?,
+    surahsText: String?,
+    mutunText: String?,
+    glyphsText: String?,
+) {
+    // Explicit no-seed constructor so Swift/Kotlin get `MushafSdk(driverFactory:)`.
+    constructor(driverFactory: DatabaseDriverFactory) : this(driverFactory, null, null, null, null)
+
+    private val repository: QuranRepository =
+        SqlDelightQuranRepository(driverFactory, ayatText, surahsText, mutunText, glyphsText)
+
+    private val bookmarkRepository = BookmarkRepository(driverFactory)
+
+    /** Saved places, newest first. A page bookmark has `surah == ayah == 0`. */
+    fun bookmarks(): List<Bookmark> = bookmarkRepository.all()
+    fun isBookmarked(page: Int, surah: Int, ayah: Int): Boolean = bookmarkRepository.contains(page, surah, ayah)
+
+    /** Saves the place if it isn't saved, removes it if it is; returns whether it is now saved. */
+    fun toggleBookmark(page: Int, surah: Int, ayah: Int): Boolean = bookmarkRepository.toggle(page, surah, ayah)
+    fun removeBookmark(page: Int, surah: Int, ayah: Int) = bookmarkRepository.remove(page, surah, ayah)
+
+    fun platform(): String = platformName()
+
+    fun surahs(): List<Surah> = repository.surahs()
+    fun ayahs(surah: Int): List<Ayah> = repository.ayahs(surah)
+
+    /** Authentic mushaf-page rendering: the āyāt that fall on [page] (1..[pageCount]). */
+    fun ayahsByPage(page: Int): List<Ayah> = repository.ayahsByPage(page)
+    fun pageCount(): Int = repository.pageCount()
+
+    /** The mushaf page a sūrah begins on. */
+    fun pageForSurah(surah: Int): Int = repository.pageForSurah(surah)
+
+    /** Tajwīd / qirāʾāt mutūn (al-Jazariyya, Tuḥfat al-Aṭfāl, al-Shāṭibiyya). */
+    fun mutun(): List<Matn> = repository.mutun()
+    fun abyat(category: Int): List<Bayt> = repository.abyat(category)
+
+    /** Āyah text regions on [page] for tap-to-select over the HD page image. */
+    fun glyphsForPage(page: Int): List<GlyphBox> = repository.glyphsForPage(page)
+}
