@@ -18,6 +18,8 @@ final class RecitationPlayer: ObservableObject {
     struct Playing: Equatable {
         let ref: AyahRef
         let page: Int
+        var repeatIndex = 1      // which time through this āyah (1…repeatEach)
+        var round = 1            // which pass of the whole passage
     }
 
     @Published private(set) var playing: Playing?
@@ -39,6 +41,9 @@ final class RecitationPlayer: ObservableObject {
     private var index = 0
     private var active: Reciter?                       // reciter of the current playlist
     private var startToken = 0                         // invalidates stale async starts
+    private var loops = 0                              // nonstop: passes already completed
+    private var passageStart: AyahRef?                 // where the current passage begins
+    private var restart: Task<Void, Never>?            // a settings change waiting to apply
 
     // One file per āyah
     private var queued: [ObjectIdentifier: Int] = [:]  // player item → playlist index
@@ -102,6 +107,9 @@ final class RecitationPlayer: ObservableObject {
 
     /// Start reciting at `ref`, using the current repeat settings.
     func play(from ref: AyahRef) {
+        restart?.cancel()
+        loops = 0
+        passageStart = ref
         active = reciter
         // A nonstop loop needs only one round in the list; the end wraps back to the start.
         items = sdk.playlist(surah: ref.surah, ayah: ref.ayah, scope: scopes[scopeIndex],
@@ -139,7 +147,51 @@ final class RecitationPlayer: ObservableObject {
         guard value != new else { return }
         value = new
         UserDefaults.standard.set(new, forKey: key)
-        if let current = playing { play(from: current.ref) }
+        applySoon(restartAyah: false)
+    }
+
+    /// Apply new settings once they've stopped changing for a moment. The āyah being recited
+    /// carries on undisturbed — only what follows it is replanned — unless `restartAyah` (a new
+    /// reciter: start the āyah again in the new voice).
+    private func applySoon(restartAyah: Bool) {
+        guard playing != nil else { return }
+        restart?.cancel()
+        restart = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, let now = self.playing else { return }
+            if restartAyah { self.play(from: now.ref) } else { self.replan(now) }
+        }
+    }
+
+    /// New repeat or range settings mid-recitation: keep the āyah playing, and take what follows
+    /// from the same place in the new plan — its next repeat, the same pass. If the āyah isn't in
+    /// the new passage (the range shrank past it), the passage starts here.
+    private func replan(_ now: Playing) {
+        guard let reciter = active else { return }
+        let from = passageStart ?? now.ref
+        let passes = max(rounds, 1)
+        var list = sdk.playlist(surah: from.surah, ayah: from.ayah, scope: scopes[scopeIndex],
+                                reciterId: reciter.id, repeatEach: Int32(repeatEach), rounds: Int32(passes))
+        var at = Int(sdk.playlistPosition(items: list, surah: now.ref.surah, ayah: now.ref.ayah,
+                                          repeat: Int32(now.repeatIndex), round: Int32(now.round - loops),
+                                          repeatEach: Int32(repeatEach), rounds: Int32(passes)))
+        if at < 0 {
+            list = sdk.playlist(surah: now.ref.surah, ayah: now.ref.ayah, scope: scopes[scopeIndex],
+                                reciterId: reciter.id, repeatEach: Int32(repeatEach), rounds: Int32(passes))
+            at = min(max(now.repeatIndex, 1), repeatEach) - 1
+            passageStart = now.ref
+            loops = 0
+        }
+        items = list
+        index = at
+        if !reciter.isTimed, let current = player.currentItem {
+            // Keep the item playing; swap the preloaded next āyah for the new plan's.
+            for item in player.items() where item !== current { player.remove(item) }
+            queued = [ObjectIdentifier(current): index]
+            enqueue(index + 1)
+        }
+        // A sūrah file plays on; `tick` now moves along the new plan.
+        publish()
     }
 
     func next() {
@@ -157,6 +209,7 @@ final class RecitationPlayer: ObservableObject {
     func clearError() { error = nil }
 
     func stop() {
+        restart?.cancel()
         seeking = false
         #if DEBUG
         if playing != nil { NSLog("[recitation] stop") }
@@ -178,7 +231,7 @@ final class RecitationPlayer: ObservableObject {
         guard id != reciterId else { return }
         reciterId = id
         UserDefaults.standard.set(id, forKey: Self.reciterKey)
-        if let current = playing { play(from: current.ref) }
+        applySoon(restartAyah: true)
     }
 
     // MARK: Starting
@@ -293,6 +346,7 @@ final class RecitationPlayer: ObservableObject {
     /// The passage is over: go round again if repeating nonstop, otherwise stop.
     private func reachedEnd() {
         if rounds == 0, !items.isEmpty {
+            loops += 1
             index = 0
             startAtIndex()
         } else {
@@ -314,7 +368,15 @@ final class RecitationPlayer: ObservableObject {
 
     private func publish() {
         let it = items[index]
-        playing = Playing(ref: AyahRef(surah: it.surah, ayah: it.ayah, page: it.page), page: Int(it.page))
+        // How far through the repeats: the run of this āyah so far, and the pass of the passage
+        // (the playlist holds every pass, one after another; nonstop loops a single one).
+        var repeatIndex = 1
+        var j = index
+        while j > 0, items[j - 1].surah == it.surah, items[j - 1].ayah == it.ayah { repeatIndex += 1; j -= 1 }
+        let passes = max(rounds, 1)
+        let round = index / max(items.count / passes, 1) + 1 + loops
+        playing = Playing(ref: AyahRef(surah: it.surah, ayah: it.ayah, page: it.page), page: Int(it.page),
+                          repeatIndex: repeatIndex, round: round)
         updateNowPlaying()
         #if DEBUG
         NSLog("[recitation] %@", "\(it.surah):\(it.ayah) p\(it.page) \(it.url)")

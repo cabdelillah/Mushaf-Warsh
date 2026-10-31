@@ -50,6 +50,15 @@ class MushafSdk(
     ): List<RecitationItem> =
         recitationPlanner.playlist(surah, ayah, scope, Reciters.byId(reciterId), repeatEach, rounds)
 
+    /**
+     * Where a recitation in progress stands in [items] (made by [playlist] with [repeatEach] and
+     * [rounds]): the index of [surah]:[ayah]'s [repeat]th recitation in pass [round], or -1 if that
+     * āyah isn't in the passage. Lets new repeat settings take over mid-āyah.
+     */
+    fun playlistPosition(
+        items: List<RecitationItem>, surah: Int, ayah: Int, repeat: Int, round: Int, repeatEach: Int, rounds: Int,
+    ): Int = recitationPlanner.position(items, surah, ayah, repeat, round, repeatEach, rounds)
+
     /** Saved places, newest first. A page bookmark has `surah == ayah == 0`. */
     fun bookmarks(): List<Bookmark> = bookmarkRepository.all()
     fun isBookmarked(page: Int, surah: Int, ayah: Int): Boolean = bookmarkRepository.contains(page, surah, ayah)

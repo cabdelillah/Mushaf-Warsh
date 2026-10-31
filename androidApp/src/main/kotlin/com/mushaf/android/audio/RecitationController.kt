@@ -72,7 +72,10 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     private var active: Reciter? = null
     private var round = 0                               // passes of the passage begun so far
     private var restart: Job? = null
-    private val chunks = ArrayDeque<List<RecitationItem>>()
+    /** What's still to queue, a sūrah at a time; [repeatBefore]: times its first āyah has already played. */
+    private class Chunk(val items: List<RecitationItem>, val repeatBefore: Int = 0)
+    private val chunks = ArrayDeque<Chunk>()
+    private var generation = 0                          // bumped whenever the queue is rebuilt
     private var appending = false
     private val timings = HashMap<String, Map<Int, LongRange>>()
     private val surahNames: Map<Int, String> by lazy { sdk.surahs().associate { it.number to it.nameArabic } }
@@ -107,9 +110,11 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
         val list = sdk.playlist(surah, ayah, scopes[_scope.value], r.id, _repeatEach.value, maxOf(_rounds.value, 1))
         chunks.clear()
         chunks.addAll(splitBySurah(list))
+        val gen = ++generation
         main.launch {
             val first = chunks.removeFirstOrNull() ?: return@launch
             val items = mediaItems(first, r) ?: return@launch fail()
+            if (gen != generation) return@launch
             c.setMediaItems(items)
             c.prepare()
             c.play()
@@ -137,36 +142,76 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
 
     fun clearError() { _error.value = null }
 
-    fun setReciter(id: String) = update(_reciterId, id) { putString("reciterId", it) }
+    /** A new voice: start the āyah being recited again, in it. */
+    fun setReciter(id: String) = update(_reciterId, id, restartAyah = true) { putString("reciterId", it) }
     fun setScope(i: Int) = update(_scope, i.coerceIn(0, 2)) { putInt("scope", it) }
     fun setRepeatEach(n: Int) = update(_repeatEach, n.coerceAtLeast(1)) { putInt("repeatEach", it) }
     fun setRounds(n: Int) = update(_rounds, n.coerceAtLeast(0)) { putInt("rounds", it) }
 
     /**
-     * Save a setting; if reciting, carry on from the same āyah with it — once the settings have
-     * stopped changing for a moment, so stepping a count up doesn't restart the audio each time.
+     * Save a setting; if reciting, apply it once the settings have stopped changing for a moment.
+     * The āyah being recited carries on undisturbed — only what follows it is replanned — unless
+     * [restartAyah] (a new reciter).
      */
-    private fun <T> update(flow: MutableStateFlow<T>, value: T, save: android.content.SharedPreferences.Editor.(T) -> Unit) {
+    private fun <T> update(
+        flow: MutableStateFlow<T>, value: T, restartAyah: Boolean = false,
+        save: android.content.SharedPreferences.Editor.(T) -> Unit,
+    ) {
         if (flow.value == value) return
         flow.value = value
         prefs.edit().apply { save(value) }.apply()
         if (_playing.value == null) return
         restart?.cancel()
         restart = main.launch {
-            delay(700)
-            _playing.value?.let { play(it.surah, it.ayah) }
+            delay(400)
+            val now = _playing.value ?: return@launch
+            if (restartAyah) play(now.surah, now.ayah) else replan(now)
         }
+    }
+
+    /**
+     * New repeat or range settings mid-recitation: keep the item playing, and requeue what comes
+     * after it from the same place in the new plan — the same āyah's next repeat, the same pass.
+     * If the āyah isn't in the new passage (the range shrank past it), the passage starts here.
+     */
+    private fun replan(now: Playing) {
+        val c = controller ?: return
+        val r = active ?: return
+        val each = _repeatEach.value
+        val rounds = maxOf(_rounds.value, 1)
+        val from = start ?: (now.surah to now.ayah)
+        var list = sdk.playlist(from.first, from.second, scopes[_scope.value], r.id, each, rounds)
+        var at = sdk.playlistPosition(list, now.surah, now.ayah, now.repeat, now.round, each, rounds)
+        if (at < 0) {
+            list = sdk.playlist(now.surah, now.ayah, scopes[_scope.value], r.id, each, rounds)
+            at = now.repeat.coerceIn(1, each) - 1
+            start = now.surah to now.ayah
+            round = 1
+        }
+        generation++
+        appending = false
+        val next = c.currentMediaItemIndex + 1
+        if (next < c.mediaItemCount) c.removeMediaItems(next, c.mediaItemCount)
+        val rest = list.drop(at + 1)
+        chunks.clear()
+        val parts = splitBySurah(rest)
+        // The first part may carry on this āyah's repeats: number them on from where it is.
+        parts.forEachIndexed { i, part ->
+            val continues = i == 0 && part.items.first().let { it.surah == now.surah && it.ayah == now.ayah }
+            chunks.addLast(if (continues) Chunk(part.items, now.repeat.coerceIn(1, each)) else part)
+        }
+        topUp()
     }
 
     // MARK: Queue
 
-    private fun splitBySurah(list: List<RecitationItem>): List<List<RecitationItem>> {
+    private fun splitBySurah(list: List<RecitationItem>): List<Chunk> {
         val out = mutableListOf<MutableList<RecitationItem>>()
         for (item in list) {
             val last = out.lastOrNull()
             if (last != null && last.last().surah == item.surah) last.add(item) else out.add(mutableListOf(item))
         }
-        return out
+        return out.map { Chunk(it) }
     }
 
     /** Queue the next sūrah's āyāt when only a couple remain, so long recitations never run dry. */
@@ -175,8 +220,10 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
         val r = active ?: return
         if (appending || chunks.isEmpty() || c.mediaItemCount - c.currentMediaItemIndex > 3) return
         appending = true
+        val gen = generation
         main.launch {
             val items = chunks.removeFirstOrNull()?.let { mediaItems(it, r) }
+            if (gen != generation) return@launch        // the queue was rebuilt meanwhile
             appending = false
             if (items == null) return@launch
             val endedBefore = c.playbackState == Player.STATE_ENDED
@@ -187,12 +234,13 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
         }
     }
 
-    private suspend fun mediaItems(chunk: List<RecitationItem>, r: Reciter): List<MediaItem>? {
+    private suspend fun mediaItems(part: Chunk, r: Reciter): List<MediaItem>? {
+        val chunk = part.items
         val spans = if (r.isTimed) timingsFor(r, chunk.first().surah) ?: return null else null
-        var repeat = 0
+        var repeat = part.repeatBefore
         return chunk.mapIndexed { i, it ->
             val previous = chunk.getOrNull(i - 1)
-            repeat = if (previous != null && previous.surah == it.surah && previous.ayah == it.ayah) repeat + 1 else 1
+            repeat = if (i == 0 || (previous != null && previous.surah == it.surah && previous.ayah == it.ayah)) repeat + 1 else 1
             val uri = Uri.parse(it.url)
             val builder = MediaItem.Builder()
                 .setMediaId("${it.surah}:${it.ayah}:${it.page}:$repeat")

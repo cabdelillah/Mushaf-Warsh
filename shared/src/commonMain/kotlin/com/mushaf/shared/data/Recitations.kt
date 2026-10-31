@@ -86,6 +86,29 @@ class RecitationPlanner(private val repository: QuranRepository) {
         return List(rounds.coerceAtLeast(1)) { once }.flatten()
     }
 
+    /**
+     * Where a recitation in progress stands in [items] — a [playlist] made with [repeatEach] and
+     * [rounds] — so new settings can take over without restarting the āyah being recited: the
+     * index of [surah]:[ayah]'s [repeat]th recitation in pass [round], each held to what the new
+     * counts allow. -1 if that āyah isn't in the passage at all.
+     */
+    fun position(
+        items: List<RecitationItem>,
+        surah: Int,
+        ayah: Int,
+        repeat: Int,
+        round: Int,
+        repeatEach: Int,
+        rounds: Int,
+    ): Int {
+        val passes = rounds.coerceAtLeast(1)
+        val times = repeatEach.coerceAtLeast(1)
+        if (items.isEmpty()) return -1
+        val passLength = items.size / passes
+        val first = (0 until passLength).firstOrNull { items[it].surah == surah && items[it].ayah == ayah } ?: return -1
+        return (round.coerceIn(1, passes) - 1) * passLength + first + (repeat.coerceIn(1, times) - 1)
+    }
+
     private companion object {
         const val LAST_SURAH = 114
     }

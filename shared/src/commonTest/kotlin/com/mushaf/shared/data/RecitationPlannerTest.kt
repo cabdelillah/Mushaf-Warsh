@@ -76,4 +76,27 @@ class RecitationPlannerTest {
         assertEquals(2, item.page)
         assertTrue(item.url.endsWith("/002003.mp3"), item.url)
     }
+
+    @Test
+    fun positionFindsTheSameRecitationUnderNewCounts() {
+        // On 1:2, second time through, first pass — now each āyah 3 times, the passage twice.
+        val list = planner.playlist(1, 1, PlayScope.SURAH, reciter, repeatEach = 3, rounds = 2)
+        val at = planner.position(list, 1, 2, repeat = 2, round = 1, repeatEach = 3, rounds = 2)
+        assertEquals(4, at)                                        // 1:1 ×3, then 1:2's second
+        assertEquals(listOf("1:2", "1:3", "1:3", "1:3", "1:1"), keys(list.drop(at + 1)).take(5))
+    }
+
+    @Test
+    fun positionHoldsToLowerCounts() {
+        // Was on the 4th repeat in pass 3; now only 2 repeats and 2 passes.
+        val list = planner.playlist(1, 1, PlayScope.SURAH, reciter, repeatEach = 2, rounds = 2)
+        val at = planner.position(list, 1, 3, repeat = 4, round = 3, repeatEach = 2, rounds = 2)
+        assertEquals(list.size - 1, at)                            // the very last item: nothing re-plays
+    }
+
+    @Test
+    fun positionIsMinusOneOutsideThePassage() {
+        val list = planner.playlist(2, 3, PlayScope.PAGE, reciter)
+        assertEquals(-1, planner.position(list, 1, 1, repeat = 1, round = 1, repeatEach = 1, rounds = 1))
+    }
 }

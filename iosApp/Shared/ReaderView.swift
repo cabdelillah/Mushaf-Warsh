@@ -33,6 +33,7 @@ struct ReaderView: View {
     private let sdk: MushafSdk
     @StateObject private var player: RecitationPlayer
     @State private var path: [Route] = ReaderView.launchPath()
+    @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
 
     /// DEBUG: `-openPage N` launches straight into the book at page N (for testing without clicks).
     private static func launchPath() -> [Route] {
@@ -72,6 +73,13 @@ struct ReaderView: View {
                     NavigationLink(value: Route.bookmarks) {
                         Label("العلامات", systemImage: "bookmark")
                     }
+                }
+                Section("المظهر") {
+                    Picker("المظهر", selection: $appearance) {
+                        ForEach(ThemeMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
                 Section("السور") {
                     ForEach(sdk.surahs(), id: \.number) { surah in
@@ -145,12 +153,38 @@ struct ReaderView: View {
         try? await Task.sleep(for: .seconds(2))
         PageImages.shared.layOut(start, aspect: aspect, boxes: sdk.glyphsForPage(page: Int32(start)))
         try? await Task.sleep(for: .seconds(2))
+        let dark = args.contains("-dark")                  // `-dark`: render the night page
+        if dark {
+            let key = PageImages.shared.showing(start, aspect: aspect)
+            if let day = PageImages.shared.laid(start, aspect: aspect)?.image ?? PageImages.shared.image(start) {
+                PageImages.shared.darken(key, day)
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
         // A custom size renders just the page, as it sits in a single-page layout of that window.
-        let content: AnyView = args.contains("-snapshotSize")
+        if args.contains("-snapshotPlayer") {               // `-snapshotPlayer`: the recitation panel
+            for r in player.reciters { ReciterPhotos.shared.want(r) }
+            try? await Task.sleep(for: .seconds(4))
+        }
+        let content: AnyView = args.contains("-snapshotPlayer")
+            ? AnyView(VStack(spacing: 0) {
+                // The renderer can't draw scroll views, so the reciter row is drawn plainly below.
+                RecitationSheet(sdk: sdk, onStartPage: {}).environmentObject(player)
+                HStack(spacing: 6) {
+                    ForEach(player.reciters, id: \.id) { r in
+                        ReciterCard(reciter: r, selected: r.id == player.reciterId, palette: .of(dark ? .dark : .light)) {}
+                    }
+                }
+                .environment(\.layoutDirection, .rightToLeft)
+                .padding(12)
+            }
+            .frame(width: 480)
+            .background(dark ? Color(white: 0.11) : Color.white))
+            : args.contains("-snapshotSize")
             ? AnyView(MushafPage(sdk: sdk, page: start, size: CGSize(width: size.width, height: size.height * singlePageFill),
                                  selected: .constant(debugSelection(args))))
             : AnyView(BookView(sdk: sdk, startPage: start).debugBook(size: size).environmentObject(player))
-        let renderer = ImageRenderer(content: content)
+        let renderer = ImageRenderer(content: content.environment(\.colorScheme, dark ? .dark : .light))
         renderer.scale = 1
         guard let cg = renderer.cgImage,
               let dest = CGImageDestinationCreateWithURL(out as CFURL, "public.png" as CFString, 1, nil)
@@ -173,6 +207,8 @@ private enum Route: Hashable {
 struct BookView: View {
     let sdk: MushafSdk
     @EnvironmentObject private var player: RecitationPlayer
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
     @State private var page: Int
     @State private var turnDir = 0            // 0 idle · 1 forward · -1 back
     @State private var progress: Double = 0   // 0…1 through the current turn
@@ -180,6 +216,7 @@ struct BookView: View {
     @State private var animating = false
     @State private var selected: AyahRef?
     @State private var bookmarkVersion = 0    // bumped on toggle so the ribbon redraws
+    @State private var showPlayer = false     // the recitation panel
     @State private var containerSize = CGSize(width: 800, height: 600)
     #if os(macOS)
     @State private var scrollMonitor: Any?
@@ -283,6 +320,8 @@ struct BookView: View {
                 .onAppear { containerSize = geo.size }
                 .onChange(of: geo.size) { _, new in containerSize = new }
         }
+        // Around the page: light grey by day, pure black at night (an OLED screen switches it off).
+        .background(scheme == .dark ? Color.black : Color(white: 0.93))
         .clipped()
         .focusable()
         .focusEffectDisabled()
@@ -300,6 +339,11 @@ struct BookView: View {
             if let ref = selected { AyahPanel(sdk: sdk, ref: ref) }
         }
         .navigationTitle("مصحف ورش")
+        #if os(iOS)
+        .sheet(isPresented: $showPlayer) {
+            playerPanel.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        }
+        #endif
         .toolbar {
             ToolbarItemGroup { recitationControls }
             ToolbarItemGroup {
@@ -310,6 +354,10 @@ struct BookView: View {
                     Image(systemName: pageMarked ? "bookmark.fill" : "bookmark")
                 }
                 .help(pageMarked ? "إزالة علامة الصفحة" : "علامة على هذه الصفحة")
+                Button { appearance = scheme == .dark ? .light : .dark } label: {
+                    Image(systemName: scheme == .dark ? "sun.max" : "moon")
+                }
+                .help(scheme == .dark ? "الوضع الفاتح" : "الوضع الداكن")
             }
         }
     }
@@ -332,44 +380,17 @@ struct BookView: View {
             Button { listenToPage() } label: { Image(systemName: "play.fill") }
                 .help("استمع من أول الصفحة")
         }
-        Menu {
-            ForEach(player.reciters, id: \.id) { r in
-                Button { player.setReciter(r.id) } label: {
-                    if r.id == player.reciterId {
-                        Label(r.nameArabic, systemImage: "checkmark")
-                    } else {
-                        Text(r.nameArabic)
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "person.wave.2")
+        Button { showPlayer = true } label: {
+            Image(systemName: player.isRepeating ? "repeat.circle.fill" : "slider.horizontal.3")
         }
-        .help(player.reciter?.nameArabic ?? "القارئ")
-        Menu {
-            Picker("المدى", selection: Binding(get: { player.scopeIndex }, set: { player.setScope($0) })) {
-                Text("حتى نهاية المصحف").tag(0)
-                Text("السورة فقط").tag(1)
-                Text("الصفحة فقط").tag(2)
-            }
-            Picker("تكرار كل آية", selection: Binding(get: { player.repeatEach }, set: { player.setRepeatEach($0) })) {
-                ForEach([1, 2, 3, 5, 7, 10], id: \.self) { n in Text(timesLabel(n)).tag(n) }
-            }
-            Picker("تكرار المقطع", selection: Binding(get: { player.rounds }, set: { player.setRounds($0) })) {
-                ForEach([1, 2, 3, 5, 0], id: \.self) { n in Text(n == 0 ? "بلا توقف" : timesLabel(n)).tag(n) }
-            }
-        } label: {
-            Image(systemName: player.isRepeating ? "repeat.circle.fill" : "repeat")
-        }
-        .help("التكرار والمدى")
+        .help("إعدادات التلاوة: القارئ والمدى والتكرار")
+        #if os(macOS)
+        .popover(isPresented: $showPlayer, arrowEdge: .bottom) { playerPanel.frame(width: 400) }
+        #endif
     }
 
-    private func timesLabel(_ n: Int) -> String {
-        switch n {
-        case 1: return "مرة واحدة"
-        case 2: return "مرتان"
-        default: return "\(numeral(n)) مرات"
-        }
+    private var playerPanel: some View {
+        RecitationSheet(sdk: sdk, onStartPage: listenToPage).environmentObject(player)
     }
 
     @ViewBuilder
@@ -409,7 +430,7 @@ struct BookView: View {
         } else if n >= 1 && n <= hdPageCount {
             MushafPage(sdk: sdk, page: n, size: size, selected: $selected, playing: player.playing?.ref)
         } else {
-            Color(white: 0.97).frame(width: size.width, height: size.height) // blank paper
+            (scheme == .dark ? Night.paper : Color(white: 0.97)).frame(width: size.width, height: size.height) // blank paper
         }
     }
 
@@ -479,7 +500,7 @@ struct BookView: View {
     #endif
 
     private func paper(_ size: CGSize) -> some View {
-        Color(white: 0.96).frame(width: size.width, height: size.height)
+        (scheme == .dark ? Night.paper : Color(white: 0.96)).frame(width: size.width, height: size.height)
     }
 
     /// Soft shadow in the gutter where the two pages meet.
@@ -637,6 +658,7 @@ final class PageImages: ObservableObject {
 
     @Published private var images: [Int: CGImage] = [:]
     @Published private var laidPages: [String: LaidImage] = [:]   // "page@aspect" → laid out
+    @Published private var nights: [String: CGImage] = [:]        // night copies, same keys as below
     private var inFlight: Set<Int> = []
     private var laying: Set<String> = []
     private var focus = 1
@@ -664,6 +686,30 @@ final class PageImages: ObservableObject {
     }
 
     private static func key(_ page: Int, _ aspect: CGFloat) -> String { "\(page)@\(Int(aspect * 10_000))" }
+
+    /// The key of what a page view shows: its laid-out version for this box, or the printed page.
+    func showing(_ page: Int, aspect: CGFloat) -> String {
+        laid(page, aspect: aspect) != nil ? Self.key(page, aspect) : "\(page)"
+    }
+
+    /// The night copy of what a page view shows ([showing]), once made.
+    func night(_ key: String) -> CGImage? { nights[key] }
+
+    /// Make the night copy of [image] (shown under [key]) in the background: the shared night tone,
+    /// with the ink's strokes weighted so they don't thin out on dark paper.
+    func darken(_ key: String, _ image: CGImage) {
+        guard nights[key] == nil, !laying.contains("night " + key) else { return }
+        laying.insert("night " + key)
+        Task {
+            let night = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let pixels = PageBuffers.pixels(of: image) else { return nil }
+                let dark = PagePixels.shared.darken(data: pixels, tone: Night.tone)
+                return PageBuffers.image(from: dark, width: image.width, height: image.height)
+            }.value
+            laying.remove("night " + key)
+            if let night { nights[key] = night }
+        }
+    }
 
     /// Warm the pages a turn in either direction will reveal.
     func prefetch(around page: Int) {
@@ -693,6 +739,7 @@ final class PageImages: ObservableObject {
         for p in far.prefix(images.count - keep) {
             images[p] = nil
             for key in laidPages.keys where key.hasPrefix("\(p)@") { laidPages[key] = nil }
+            for key in nights.keys where key == "\(p)" || key.hasPrefix("\(p)@") { nights[key] = nil }
         }
     }
 
@@ -779,8 +826,10 @@ struct MushafPage: View {
     @Binding var selected: AyahRef?
     var playing: AyahRef? = nil
     @ObservedObject private var images = PageImages.shared
+    @Environment(\.colorScheme) private var scheme
 
     private var boxes: [GlyphBox] { sdk.glyphsForPage(page: Int32(page)) }
+    private var night: Bool { scheme == .dark }
 
     /// The page laid out to this box's shape, when the box is taller than a printed page.
     private var laid: LaidImage? { images.laid(page, aspect: size.width / size.height) }
@@ -818,14 +867,23 @@ struct MushafPage: View {
     var body: some View {
         let f = fit
         let pageBoxes = boxes
+        let showing = images.showing(page, aspect: size.width / size.height)
+        let day = laid?.image ?? images.image(page)
+        let nightCopy = night ? images.night(showing) : nil
         ZStack(alignment: .topLeading) {
-            Color(white: 0.98)
-            if let cg = laid?.image ?? images.image(page) {
+            night ? Night.paper : Color(white: 0.98)
+            if let cg = nightCopy ?? day {
                 Image(decorative: cg, scale: 1)
                     .resizable()
                     .interpolation(.high)
+                    // Until its night copy is made, a night page is the day page inverted with its
+                    // hues turned back round — close, just without the heavier strokes.
+                    .colorInvert(night && nightCopy == nil)
                     .frame(width: f.w, height: f.h)
                     .offset(x: f.ox, y: f.oy)
+                    .task(id: night ? showing : "") {
+                        if night, nightCopy == nil, let day { images.darken(showing, day) }
+                    }
             } else {
                 ProgressView()
                     .frame(width: f.w, height: f.h)
@@ -864,6 +922,13 @@ struct MushafPage: View {
                     .map { AyahRef(surah: $0.surah, ayah: $0.ayah, page: Int32(page)) }
             }
         )
+    }
+}
+
+extension View {
+    /// Inverted with hues turned back round (the night look without stroke weighting), if [on].
+    @ViewBuilder func colorInvert(_ on: Bool) -> some View {
+        if on { self.colorInvert().hueRotation(.degrees(180)) } else { self }
     }
 }
 
