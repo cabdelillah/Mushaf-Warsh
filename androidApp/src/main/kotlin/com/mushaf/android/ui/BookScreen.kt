@@ -1,6 +1,7 @@
 package com.mushaf.android.ui
 
 import android.app.Activity
+import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -91,6 +93,7 @@ import com.mushaf.shared.MushafSdk
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /** A forward or backward turn frozen part-way, for checking the curl (debug launches only). */
@@ -143,23 +146,33 @@ fun BookScreen(
     val canNext = current + step <= pageCount
     val canPrev = current - step >= 1
 
-    val pageWidthPx = if (spread) min(container.width / 2f, container.height * PAGE_ASPECT)
-    else min(container.width.toFloat(), container.height * PAGE_ASPECT)
-    val pageSize = with(density) { DpSize(pageWidthPx.toDp(), (pageWidthPx / PAGE_ASPECT).toDp()) }
+    // A spread shows two pages at their own shape; a single page takes nearly the whole screen, a
+    // little paper left above and below (MushafPage opens up the gaps between its lines to fill it
+    // rather than stretching any text).
+    val pageWidthPx = if (spread) min(container.width / 2f, container.height * PAGE_ASPECT) else container.width.toFloat()
+    val pageHeightPx = if (spread) pageWidthPx / PAGE_ASPECT else max(container.height * SINGLE_PAGE_FILL, pageWidthPx / PAGE_ASPECT)
+    val pageSize = with(density) { DpSize(pageWidthPx.toDp(), pageHeightPx.toDp()) }
     val travel = pageWidthPx * (if (spread) 1.6f else 1f)   // finger travel for a full turn
+    val exclusionBandPx = with(density) { 100.dp.toPx() }
+
+    // The turn handlers below can outlive the composition that made them (the compiler caches
+    // function references), so they read the book's position through this live holder — never
+    // the values above directly — or every turn would start from the page the book opened on.
+    val live by rememberUpdatedState(Spot(current, step, canNext, canPrev, travel))
 
     /** Animate the turn from [from] to [target] (1 = done, 0 = fall back), then settle the page. */
     fun finish(target: Float, from: Float) {
         if (turnDir == 0) return
         animating = true
         val dir = turnDir
-        val start = current
-        val by = step
+        val start = live.current
+        val by = live.step
         scope.launch {
             progress.snapTo(from)
             manual = false
             progress.animateTo(target, spring(dampingRatio = 0.86f, stiffness = 150f))
             if (target == 1f) page = start + dir * by
+            Log.d("MushafTurn", if (target == 1f) "turned $start -> $page" else "fell back on $start")
             turnDir = 0
             progress.snapTo(0f)
             animating = false
@@ -170,19 +183,20 @@ fun BookScreen(
     fun follow(dx: Float, grabY: Float) {
         if (animating) return
         val dir = if (dx > 0) 1 else if (dx < 0) -1 else 0
-        if (dir == 0 || !(if (dir == 1) canNext else canPrev)) {
+        if (dir == 0 || !(if (dir == 1) live.canNext else live.canPrev)) {
             turnDir = 0
             dragProgress = 0f
             return
         }
         if (turnDir != dir) {
+            Log.d("MushafTurn", "drag ${if (dir == 1) "forward" else "back"} from ${live.current} (grabY=${grabY.toInt()})")
             turnDir = dir
             selected = null
             // Grab near the top and the top corner leads; near the bottom, the bottom corner does.
             tilt = (0.5f - (grabY / container.height).coerceIn(0f, 1f)) * 0.3f
         }
         manual = true
-        dragProgress = (abs(dx) / travel).coerceIn(0f, 1f)
+        dragProgress = (abs(dx) / live.travel).coerceIn(0f, 1f)
     }
 
     /**
@@ -192,11 +206,12 @@ fun BookScreen(
     fun release(velocityX: Float) {
         if (animating || turnDir == 0) { manual = false; return }
         val flicked = velocityX * turnDir > 900f
+        Log.d("MushafTurn", "release at ${"%.2f".format(dragProgress)} velocity=${velocityX.toInt()} flicked=$flicked")
         finish(if (dragProgress > 0.33f || flicked) 1f else 0f, dragProgress)
     }
 
     fun turn(delta: Int) {
-        if (animating || !(if (delta > 0) canNext else canPrev)) return
+        if (animating || !(if (delta > 0) live.canNext else live.canPrev)) return
         selected = null
         tilt = 0.12f
         turnDir = delta
@@ -274,6 +289,13 @@ fun BookScreen(
                     .fillMaxSize()
                     .clipToBounds()
                     .onSizeChanged { container = it }
+                    // Keep Android's edge back-gesture off the middle of each side, where a page is
+                    // usually grabbed (the system honours up to 200dp per edge).
+                    .systemGestureExclusion { coords ->
+                        val band = exclusionBandPx
+                        val mid = coords.size.height / 2f
+                        androidx.compose.ui.geometry.Rect(0f, mid - band, coords.size.width.toFloat(), mid + band)
+                    }
                     .pointerInput(Unit) {
                         var dx = 0f
                         var grabY = 0f
@@ -281,7 +303,7 @@ fun BookScreen(
                         detectHorizontalDragGestures(
                             onDragStart = { dx = 0f; grabY = it.y; velocity.resetTracking() },
                             onDragEnd = { releaseNow(velocity.calculateVelocity().x) },
-                            onDragCancel = { releaseNow(0f) },
+                            onDragCancel = { Log.d("MushafTurn", "drag cancelled"); releaseNow(0f) },
                         ) { change, amount ->
                             change.consume()
                             velocity.addPosition(change.uptimeMillis, change.position)
@@ -380,6 +402,12 @@ fun BookScreen(
         }
     }
 }
+
+/** How much of the screen's height a single page takes. */
+private const val SINGLE_PAGE_FILL = 0.94f
+
+/** Where the book stands, as the turn handlers need it. */
+private data class Spot(val current: Int, val step: Int, val canNext: Boolean, val canPrev: Boolean, val travel: Float)
 
 /** Playback controls along the bottom while reciting. */
 @Composable

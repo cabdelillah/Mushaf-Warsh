@@ -26,6 +26,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.floor
+import kotlin.math.min
+import kotlin.math.roundToInt
+import com.mushaf.android.data.LaidPage
 import com.mushaf.android.data.PageImages
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.GlyphBox
@@ -45,12 +54,17 @@ fun MushafPage(
     onTap: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    // The page is laid out as tall as its box allows at full width (in glyph units, one per pixel
+    // of the decoded image).
+    val height = floor(GlyphBox.REF_WIDTH * size.height.value / size.width.value).toInt()
+        .let { if (it < GlyphBox.REF_HEIGHT + 8) GlyphBox.REF_HEIGHT.toInt() else it }   // a spread: as printed
     val version by PageImages.version.collectAsState()
-    val image = remember(page, version) { PageImages.get(page) }
-    LaunchedEffect(page) { PageImages.want(context, page) }
+    val laid = remember(page, height, version) { PageImages.get(page, height) }
+    LaunchedEffect(page, height) { PageImages.want(context, page, height) }
     val boxes = remember(page) { sdk.glyphsForPage(page) }
     val select by rememberUpdatedState(onSelect)
     val tap by rememberUpdatedState(onTap)
+    val laidNow by rememberUpdatedState(laid)
     val haptics = LocalHapticFeedback.current
     val paper by PageImages.paper.collectAsState()
 
@@ -62,25 +76,22 @@ fun MushafPage(
                 detectTapGestures(
                     onTap = { tap() },                        // show / hide the reading controls
                     onLongPress = { at ->                     // select the āyah under the finger
-                        val scale = this.size.width / GlyphBox.REF_WIDTH.toFloat()
-                        val hit = boxes.firstOrNull { rectOf(it, scale).contains(at) } ?: return@detectTapGestures
+                        val geometry = PageGeometry(laidNow, this.size.width.toFloat(), this.size.height.toFloat())
+                        val hit = boxes.firstOrNull { geometry.rect(it).contains(at) } ?: return@detectTapGestures
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         select(AyahRef(hit.surah, hit.ayah, page))
                     },
                 )
             },
     ) {
-        if (image != null) {
-            Image(image, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
-        } else {
-            CircularProgressIndicator(Modifier.align(Alignment.Center))
-        }
+        if (laid == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
         Canvas(Modifier.fillMaxSize()) {
-            val scale = this.size.width / GlyphBox.REF_WIDTH.toFloat()
+            val geometry = PageGeometry(laid, this.size.width, this.size.height)
+            geometry.draw(this)
             fun highlight(ref: AyahRef?, color: Color) {
                 if (ref == null) return
                 boxes.filter { it.surah == ref.surah && it.ayah == ref.ayah }.forEach {
-                    val r = rectOf(it, scale)
+                    val r = geometry.rect(it)
                     drawRect(color, topLeft = r.topLeft, size = r.size)
                 }
             }
@@ -90,8 +101,34 @@ fun MushafPage(
     }
 }
 
-/** A glyph box (KFGQPC reference frame) mapped onto the page as drawn, `scale` px per unit. */
-private fun rectOf(b: GlyphBox, scale: Float) = Rect(
-    offset = Offset((b.minX - GlyphBox.REF_MIN_X.toFloat()) * scale, b.minY * scale),
-    size = Size((b.maxX - b.minX) * scale, (b.maxY - b.minY) * scale),
-)
+/**
+ * Where a laid-out page ([LaidPage]) sits in its box — as wide as the box allows, centred — and
+ * where an āyah's glyph box lands on it: moved down with its line, never stretched.
+ */
+private class PageGeometry(private val laid: LaidPage?, width: Float, height: Float) {
+    private val unitsW = GlyphBox.REF_WIDTH.toFloat()
+    private val unitsH = (laid?.height ?: GlyphBox.REF_HEIGHT.toInt()).toFloat()
+    private val scale = min(width / unitsW, height / unitsH)      // px per glyph unit
+    private val left = (width - unitsW * scale) / 2
+    private val top = (height - unitsH * scale) / 2
+
+    fun rect(b: GlyphBox): Rect {
+        val moved = laid?.shifts?.at((b.minY + b.maxY) / 2f) ?: 0
+        return Rect(
+            left + (b.minX - GlyphBox.REF_MIN_X.toFloat()) * scale,
+            top + (b.minY + moved) * scale,
+            left + (b.maxX - GlyphBox.REF_MIN_X.toFloat()) * scale,
+            top + (b.maxY + moved) * scale,
+        )
+    }
+
+    fun draw(scope: DrawScope) {
+        val image = laid?.image ?: return
+        scope.drawImage(
+            image,
+            dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+            dstSize = IntSize((unitsW * scale).roundToInt(), (unitsH * scale).roundToInt()),
+            filterQuality = FilterQuality.High,
+        )
+    }
+}

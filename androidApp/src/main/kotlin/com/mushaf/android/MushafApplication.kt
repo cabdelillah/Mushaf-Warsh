@@ -2,6 +2,7 @@ package com.mushaf.android
 
 import android.app.Application
 import com.mushaf.android.audio.RecitationController
+import com.mushaf.android.data.PageImages
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.data.DatabaseDriverFactory
 import com.mushaf.shared.data.ResourceReader
@@ -23,6 +24,7 @@ class MushafApplication : Application() {
             reader.readText("mutun.tsv"),
             reader.readText("glyphs.tsv"),
         )
+        PageImages.glyphs = sdk::glyphsForPage
         recitation = RecitationController(this, sdk)
     }
 }
