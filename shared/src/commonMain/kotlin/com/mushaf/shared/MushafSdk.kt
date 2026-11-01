@@ -2,6 +2,7 @@ package com.mushaf.shared
 
 import com.mushaf.shared.data.BookmarkRepository
 import com.mushaf.shared.data.DatabaseDriverFactory
+import com.mushaf.shared.data.DivisionIndex
 import com.mushaf.shared.data.RecitationPlanner
 import com.mushaf.shared.data.Reciters
 import com.mushaf.shared.data.SqlDelightQuranRepository
@@ -13,6 +14,7 @@ import com.mushaf.shared.domain.TafsirSource
 import com.mushaf.shared.domain.Ayah
 import com.mushaf.shared.domain.Bayt
 import com.mushaf.shared.domain.Bookmark
+import com.mushaf.shared.domain.Division
 import com.mushaf.shared.domain.GlyphBox
 import com.mushaf.shared.domain.Matn
 import com.mushaf.shared.domain.PlayScope
@@ -23,8 +25,8 @@ import com.mushaf.shared.domain.Surah
 /**
  * Single entry point for the native UIs. Pass the bundled seed files (read via platform
  * [com.mushaf.shared.data.ResourceReader]) to populate the DB on first run.
- *   - Android: `MushafSdk(DatabaseDriverFactory(ctx), ayat, surahs, mutun, glyphs, hafsMap, muyassar)`
- *   - Swift:   `MushafSdk(driverFactory:ayatText:surahsText:mutunText:glyphsText:hafsMapText:muyassarText:)`
+ *   - Android: `MushafSdk(DatabaseDriverFactory(ctx), ayat, surahs, mutun, glyphs, hafsMap, muyassar, divisions)`
+ *   - Swift:   `MushafSdk(driverFactory:ayatText:surahsText:mutunText:glyphsText:hafsMapText:muyassarText:divisionsText:)`
  */
 class MushafSdk(
     driverFactory: DatabaseDriverFactory,
@@ -34,11 +36,14 @@ class MushafSdk(
     glyphsText: String?,
     hafsMapText: String?,
     muyassarText: String?,
+    divisionsText: String?,
 ) {
     // Explicit no-seed constructor so Swift/Kotlin get `MushafSdk(driverFactory:)`.
-    constructor(driverFactory: DatabaseDriverFactory) : this(driverFactory, null, null, null, null, null, null)
+    constructor(driverFactory: DatabaseDriverFactory) : this(driverFactory, null, null, null, null, null, null, null)
 
-    private val repository = SqlDelightQuranRepository(driverFactory, ayatText, surahsText, mutunText, glyphsText, hafsMapText)
+    private val repository =
+        SqlDelightQuranRepository(driverFactory, ayatText, surahsText, mutunText, glyphsText, hafsMapText, divisionsText)
+    private val divisionIndex by lazy { DivisionIndex(repository.divisions()) }
     private val tafsirRepository = TafsirRepository(driverFactory).also { tafsirs ->
         // al-Muyassar comes with the app: store it the first time.
         if (muyassarText != null && !tafsirs.has(Tafsirs.MUYASSAR)) {
@@ -69,6 +74,21 @@ class MushafSdk(
     fun playlistPosition(
         items: List<RecitationItem>, surah: Int, ayah: Int, repeat: Int, round: Int, repeatEach: Int, rounds: Int,
     ): Int = recitationPlanner.position(items, surah, ayah, repeat, round, repeatEach, rounds)
+
+    // Ajzāʾ and aḥzāb
+
+    /** The muṣḥaf's 480 eighths in order: 60 aḥzāb of 8, two aḥzāb to a juzʾ (Maghribi division). */
+    fun divisions(): List<Division> = divisionIndex.all
+
+    /** The eighth that [surah]:[ayah] begins in — its juzʾ, ḥizb and place in the ḥizb. */
+    fun divisionAt(surah: Int, ayah: Int): Division? = divisionIndex.at(surah, ayah)
+
+    /** The eighth [page] opens in (that of its first āyah). */
+    fun divisionOfPage(page: Int): Division? =
+        repository.ayahsByPage(page).firstOrNull()?.let { divisionIndex.at(it.surah, it.number) }
+
+    /** The 8 eighths of ḥizb [hizb] (1–60). */
+    fun hizb(hizb: Int): List<Division> = divisionIndex.ofHizb(hizb)
 
     // Search
 

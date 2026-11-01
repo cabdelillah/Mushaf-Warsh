@@ -38,6 +38,7 @@ class MushafApplication : Application() {
                 reader.readText("glyphs.tsv"),
                 reader.readText("warsh-hafs.tsv"),
                 reader.readText("tafsir-muyassar.tsv"),
+                reader.readText("divisions.tsv"),
             )
         }
         Log.d("MushafStart", "database ready in ${SystemClock.elapsedRealtime() - started} ms (seeded before: $seeded)")

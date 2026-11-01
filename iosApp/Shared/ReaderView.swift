@@ -70,7 +70,8 @@ struct ReaderView: View {
             mutunText: reader.readText(name: "mutun.tsv"),
             glyphsText: reader.readText(name: "glyphs.tsv"),
             hafsMapText: reader.readText(name: "warsh-hafs.tsv"),
-            muyassarText: reader.readText(name: "tafsir-muyassar.tsv")
+            muyassarText: reader.readText(name: "tafsir-muyassar.tsv"),
+            divisionsText: reader.readText(name: "divisions.tsv")
         )
         self.sdk = sdk
         _player = StateObject(wrappedValue: RecitationPlayer(sdk: sdk))

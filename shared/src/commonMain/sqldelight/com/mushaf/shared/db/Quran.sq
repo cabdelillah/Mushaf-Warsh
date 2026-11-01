@@ -43,6 +43,16 @@ CREATE TABLE glyph (
 
 CREATE INDEX glyph_page ON glyph(page);
 
+-- The muṣḥaf's 480 eighths (Division): where each begins — at an āyah, or `offset` characters into
+-- it where the muṣḥaf marks ۞ mid-āyah.
+CREATE TABLE division (
+  number INTEGER NOT NULL PRIMARY KEY,
+  surah INTEGER NOT NULL,
+  ayah INTEGER NOT NULL,
+  offset INTEGER NOT NULL,
+  page INTEGER NOT NULL
+);
+
 -- Each Warsh āyah's Ḥafṣ āyāt (tafsīrs are numbered by Ḥafṣ): [hafsFrom, hafsTo] in the same sūrah.
 CREATE TABLE hafs_map (
   surah INTEGER NOT NULL,
@@ -132,3 +142,12 @@ INSERT OR REPLACE INTO hafs_map(surah, ayah, hafsFrom, hafsTo) VALUES (?, ?, ?, 
 
 hafsRange:
 SELECT hafsFrom, hafsTo FROM hafs_map WHERE surah = ? AND ayah = ?;
+
+countDivisions:
+SELECT count(*) FROM division;
+
+insertDivision:
+INSERT OR REPLACE INTO division(number, surah, ayah, offset, page) VALUES (?, ?, ?, ?, ?);
+
+allDivisions:
+SELECT number, surah, ayah, offset, page FROM division ORDER BY number;

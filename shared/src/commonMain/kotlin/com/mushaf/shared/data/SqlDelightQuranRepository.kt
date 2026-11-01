@@ -3,6 +3,7 @@ package com.mushaf.shared.data
 import com.mushaf.shared.db.QuranDb
 import com.mushaf.shared.domain.Ayah
 import com.mushaf.shared.domain.Bayt
+import com.mushaf.shared.domain.Division
 import com.mushaf.shared.domain.GlyphBox
 import com.mushaf.shared.domain.MATN_TITLES
 import com.mushaf.shared.domain.Matn
@@ -20,6 +21,7 @@ class SqlDelightQuranRepository(
     private val seedMutun: String? = null,
     private val seedGlyphs: String? = null,
     private val seedHafsMap: String? = null,
+    private val seedDivisions: String? = null,
 ) : QuranRepository {
 
     private val db = QuranDb(driverFactory.createDriver())
@@ -52,6 +54,16 @@ class SqlDelightQuranRepository(
             seedMutun?.let { MutunParser.parse(it) }?.takeIf { it.isNotEmpty() }?.let { abyat ->
                 db.transaction {
                     abyat.forEach { b -> queries.insertBayt(b.category.toLong(), b.number.toLong(), b.first, b.second) }
+                }
+            }
+        }
+
+        if (queries.countDivisions().executeAsOne() == 0L) {
+            seedDivisions?.let { DivisionIndex.parse(it) }?.takeIf { it.isNotEmpty() }?.let { divisions ->
+                db.transaction {
+                    divisions.forEach { d ->
+                        queries.insertDivision(d.number.toLong(), d.surah.toLong(), d.ayah.toLong(), d.offset.toLong(), d.page.toLong())
+                    }
                 }
             }
         }
@@ -96,6 +108,12 @@ class SqlDelightQuranRepository(
         val loose = queries.countSkeleton(narration, s).executeAsOne().toInt()
         return queries.searchSkeleton(narration, s, limit.toLong(), ::mapAyah).executeAsList() to loose
     }
+
+    /** The muṣḥaf's eighths, in order (empty if not seeded). */
+    fun divisions(): List<Division> =
+        queries.allDivisions { number, surah, ayah, offset, page ->
+            Division(number.toInt(), surah.toInt(), ayah.toInt(), offset.toInt(), page.toInt())
+        }.executeAsList()
 
     /** The Ḥafṣ āyāt (first, last) that Warsh [surah]:[ayah] covers; itself if unknown. */
     fun hafsRange(surah: Int, ayah: Int): Pair<Int, Int> =
