@@ -36,6 +36,8 @@ class MushafApplication : Application() {
                 reader.readText("quran-surahs.txt"),
                 reader.readText("mutun.tsv"),
                 reader.readText("glyphs.tsv"),
+                reader.readText("warsh-hafs.tsv"),
+                reader.readText("tafsir-muyassar.tsv"),
             )
         }
         Log.d("MushafStart", "database ready in ${SystemClock.elapsedRealtime() - started} ms (seeded before: $seeded)")
@@ -48,7 +50,7 @@ class MushafApplication : Application() {
             ThemeMode.SYSTEM -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         }
         PageImages.warm(this, ReadingPosition.page(this), night)
-        PageImages.downloadAll(this)
+        PageImages.countSaved(this)
         recitation = RecitationController(this, sdk)
     }
 }

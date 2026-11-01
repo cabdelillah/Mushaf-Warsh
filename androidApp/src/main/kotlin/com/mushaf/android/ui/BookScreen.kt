@@ -1,6 +1,19 @@
 package com.mushaf.android.ui
 
 import android.app.Activity
+import com.mushaf.android.data.PanelSide
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.platform.LocalConfiguration
+import com.mushaf.shared.data.Tafsirs
+import com.mushaf.android.data.TafsirDownloads
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.foundation.horizontalScroll
+import android.content.Context
 import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -120,6 +133,7 @@ fun BookScreen(
     startPage: Int,
     startSelection: AyahRef?,
     onBack: () -> Unit,
+    open: (Screen) -> Unit,
     debugFlip: DebugFlip? = null,
 ) {
     val context = LocalContext.current
@@ -171,7 +185,10 @@ fun BookScreen(
     // The turn handlers below can outlive the composition that made them (the compiler caches
     // function references), so they read the book's position through this live holder — never
     // the values above directly — or every turn would start from the page the book opened on.
-    val live by rememberUpdatedState(Spot(current, step, canNext, canPrev, travel))
+    // Where there's room (landscape, a tablet), the āyah and its tafsīr open in a panel beside the
+    // book; it stays open as the pages turn, following the reading.
+    val roomForPanel = LocalConfiguration.current.screenWidthDp >= 700
+    val live by rememberUpdatedState(Spot(current, step, canNext, canPrev, travel, sidePanel = roomForPanel))
 
     /** Animate the turn from [from] to [target] (1 = done, 0 = fall back), then settle the page. */
     fun finish(target: Float, from: Float) {
@@ -184,7 +201,14 @@ fun BookScreen(
             progress.snapTo(from)
             manual = false
             progress.animateTo(target, spring(dampingRatio = 0.86f, stiffness = 150f))
-            if (target == 1f) page = start + dir * by
+            if (target == 1f) {
+                page = start + dir * by
+                // Reading with the side panel open: it moves on to the new page's first āyah.
+                if (live.sidePanel && selected != null) {
+                    val shown = start + dir * by
+                    sdk.ayahsByPage(shown).firstOrNull()?.let { selected = AyahRef(it.surah, it.number, shown) }
+                }
+            }
             Log.d("MushafTurn", if (target == 1f) "turned $start -> $page" else "fell back on $start")
             turnDir = 0
             progress.snapTo(0f)
@@ -204,7 +228,7 @@ fun BookScreen(
         if (turnDir != dir) {
             Log.d("MushafTurn", "drag ${if (dir == 1) "forward" else "back"} from ${live.current} (grabY=${grabY.toInt()})")
             turnDir = dir
-            selected = null
+            if (!live.sidePanel) selected = null       // a side panel stays, and follows the page
             // Grab near the top and the top corner leads; near the bottom, the bottom corner does.
             tilt = (0.5f - (grabY / container.height).coerceIn(0f, 1f)) * 0.3f
         }
@@ -225,7 +249,7 @@ fun BookScreen(
 
     fun turn(delta: Int) {
         if (animating || !(if (delta > 0) live.canNext else live.canPrev)) return
-        selected = null
+        if (!live.sidePanel) selected = null
         tilt = 0.12f
         turnDir = delta
         finish(1f, 0f)
@@ -242,6 +266,19 @@ fun BookScreen(
         if (visible) return@LaunchedEffect
         val nextUnit = if (spread) p == current + 2 || p == current + 3 else p == current + 1
         if (nextUnit) turn(1) else page = p
+    }
+    // When the panel narrows a spread to one page, keep the page the selected āyah is on (a spread
+    // shows the right-hand page alone otherwise).
+    LaunchedEffect(selected, spread) {
+        val sel = selected ?: return@LaunchedEffect
+        if (!spread && sel.page > 0 && sel.page != current && !animating && turnDir == 0) page = sel.page
+    }
+    // With the side panel open while reciting, it follows the āyah being recited.
+    LaunchedEffect(playing?.surah, playing?.ayah) {
+        val now = playing ?: return@LaunchedEffect
+        if (roomForPanel && selected != null && (selected?.surah != now.surah || selected?.ayah != now.ayah)) {
+            selected = AyahRef(now.surah, now.ayah, now.page)
+        }
     }
     LaunchedEffect(current, night) {
         PageImages.prefetch(context, current, night)
@@ -298,133 +335,161 @@ fun BookScreen(
         chrome = false
     }
 
-    Rtl {
+    // The panel goes on the side chosen in settings; on a phone held upright, a sheet from the bottom.
+    val panelSide by Appearance.panelSide.collectAsState()
+    val sideRef = selected?.takeIf { roomForPanel }
+    val panelWidth = 360.dp
+    Ltr {
         Box(Modifier.fillMaxSize().background(screenColor)) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .onSizeChanged { container = it }
-                    // Keep Android's edge back-gesture off the middle of each side, where a page is
-                    // usually grabbed (the system honours up to 200dp per edge).
-                    .systemGestureExclusion { coords ->
-                        val band = exclusionBandPx
-                        val mid = coords.size.height / 2f
-                        androidx.compose.ui.geometry.Rect(0f, mid - band, coords.size.width.toFloat(), mid + band)
+            // The book takes exactly the room beside the panel.
+            val left = if (sideRef != null && panelSide == PanelSide.LEFT) panelWidth else 0.dp
+            val right = if (sideRef != null && panelSide == PanelSide.RIGHT) panelWidth else 0.dp
+            Box(Modifier.fillMaxSize().padding(start = left, end = right)) {
+                Rtl {
+                Box(Modifier.fillMaxSize().background(screenColor)) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                            .onSizeChanged { container = it }
+                            // Keep Android's edge back-gesture off the middle of each side, where a page is
+                            // usually grabbed (the system honours up to 200dp per edge).
+                            .systemGestureExclusion { coords ->
+                                val band = exclusionBandPx
+                                val mid = coords.size.height / 2f
+                                androidx.compose.ui.geometry.Rect(0f, mid - band, coords.size.width.toFloat(), mid + band)
+                            }
+                            .pointerInput(Unit) {
+                                var dx = 0f
+                                var grabY = 0f
+                                val velocity = VelocityTracker()
+                                detectHorizontalDragGestures(
+                                    onDragStart = { dx = 0f; grabY = it.y; velocity.resetTracking() },
+                                    onDragEnd = { releaseNow(velocity.calculateVelocity().x) },
+                                    onDragCancel = { Log.d("MushafTurn", "drag cancelled"); releaseNow(0f) },
+                                ) { change, amount ->
+                                    change.consume()
+                                    velocity.addPosition(change.uptimeMillis, change.position)
+                                    dx += amount
+                                    followNow(dx, grabY)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Ltr {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                val p = if (manual) dragProgress else progress.value
+                                if (spread) {
+                                    // During a turn, the slot the leaf lifts off already shows what lies beneath.
+                                    val left = if (turnDir == 1) current + 3 else current + 1
+                                    val right = if (turnDir == -1) current - 2 else current
+                                    Row {
+                                        pageOrPaper(left)
+                                        pageOrPaper(right)
+                                    }
+                                    Box(
+                                        Modifier
+                                            .requiredSize(40.dp, pageSize.height)
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.14f), Color.Transparent),
+                                                ),
+                                            ),
+                                    )
+                                    if (turnDir == 1) {
+                                        // Forward: the left page curls up and over the spine onto the right.
+                                        CurlingLeaf(p, tilt, pageSize, front = { pageOrPaper(current + 1) }, back = { pageOrPaper(current + 2) })
+                                    } else if (turnDir == -1) {
+                                        // Back: the right page curls over the spine onto the left — the forward
+                                        // curl in a mirror, with the pages pre-mirrored so they read correctly.
+                                        CurlingLeaf(
+                                            p, tilt, pageSize,
+                                            front = { mirrored { pageOrPaper(current) } },
+                                            back = { mirrored { pageOrPaper(current - 1) } },
+                                            modifier = Modifier.graphicsLayer { scaleX = -1f },
+                                        )
+                                    }
+                                } else {
+                                    // One page, bound on its right edge like an Arabic book.
+                                    pageOrPaper(if (turnDir == 1) current + 1 else current)
+                                    if (turnDir == 1) {
+                                        CurlingLeaf(p, tilt, pageSize, front = { pageOrPaper(current) }, back = {
+                                            Box(Modifier.requiredSize(pageSize).background(paperColor))
+                                        }, modifier = Modifier.offset(x = pageSize.width / 2))
+                                    } else if (turnDir == -1) {
+                                        CurlingLeaf(1f - p, tilt, pageSize, front = { pageOrPaper(current - 1) }, back = {
+                                            Box(Modifier.requiredSize(pageSize).background(paperColor))
+                                        }, modifier = Modifier.offset(x = pageSize.width / 2))
+                                    }
+                                }
+                            }
+                        }
                     }
-                    .pointerInput(Unit) {
-                        var dx = 0f
-                        var grabY = 0f
-                        val velocity = VelocityTracker()
-                        detectHorizontalDragGestures(
-                            onDragStart = { dx = 0f; grabY = it.y; velocity.resetTracking() },
-                            onDragEnd = { releaseNow(velocity.calculateVelocity().x) },
-                            onDragCancel = { Log.d("MushafTurn", "drag cancelled"); releaseNow(0f) },
-                        ) { change, amount ->
-                            change.consume()
-                            velocity.addPosition(change.uptimeMillis, change.position)
-                            dx += amount
-                            followNow(dx, grabY)
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Ltr {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val p = if (manual) dragProgress else progress.value
-                        if (spread) {
-                            // During a turn, the slot the leaf lifts off already shows what lies beneath.
-                            val left = if (turnDir == 1) current + 3 else current + 1
-                            val right = if (turnDir == -1) current - 2 else current
-                            Row {
-                                pageOrPaper(left)
-                                pageOrPaper(right)
-                            }
-                            Box(
-                                Modifier
-                                    .requiredSize(40.dp, pageSize.height)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.14f), Color.Transparent),
-                                        ),
-                                    ),
-                            )
-                            if (turnDir == 1) {
-                                // Forward: the left page curls up and over the spine onto the right.
-                                CurlingLeaf(p, tilt, pageSize, front = { pageOrPaper(current + 1) }, back = { pageOrPaper(current + 2) })
-                            } else if (turnDir == -1) {
-                                // Back: the right page curls over the spine onto the left — the forward
-                                // curl in a mirror, with the pages pre-mirrored so they read correctly.
-                                CurlingLeaf(
-                                    p, tilt, pageSize,
-                                    front = { mirrored { pageOrPaper(current) } },
-                                    back = { mirrored { pageOrPaper(current - 1) } },
-                                    modifier = Modifier.graphicsLayer { scaleX = -1f },
-                                )
-                            }
-                        } else {
-                            // One page, bound on its right edge like an Arabic book.
-                            pageOrPaper(if (turnDir == 1) current + 1 else current)
-                            if (turnDir == 1) {
-                                CurlingLeaf(p, tilt, pageSize, front = { pageOrPaper(current) }, back = {
-                                    Box(Modifier.requiredSize(pageSize).background(paperColor))
-                                }, modifier = Modifier.offset(x = pageSize.width / 2))
-                            } else if (turnDir == -1) {
-                                CurlingLeaf(1f - p, tilt, pageSize, front = { pageOrPaper(current - 1) }, back = {
-                                    Box(Modifier.requiredSize(pageSize).background(paperColor))
-                                }, modifier = Modifier.offset(x = pageSize.width / 2))
-                            }
-                        }
+        
+                    // Controls float over the page, so showing them never resizes it.
+                    AnimatedVisibility(chrome, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+                        TopAppBar(
+                            title = { Text(pageLabel, style = MaterialTheme.typography.titleMedium) },
+                            navigationIcon = {
+                                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
+                            },
+                            actions = {
+                                if (playing == null) {
+                                    IconButton(onClick = {
+                                        sdk.ayahsByPage(current).firstOrNull()?.let { recitation.play(it.surah, it.number) }
+                                    }) { Icon(Icons.Filled.PlayArrow, "استمع من أول الصفحة") }
+                                }
+                                IconButton(onClick = { sdk.toggleBookmark(current, 0, 0); bookmarkVersion++ }) {
+                                    Icon(if (pageMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, "علامة الصفحة")
+                                }
+                                IconButton(onClick = { open(Screen.Search) }) { Icon(Icons.Filled.Search, "البحث في القرآن") }
+                                IconButton(onClick = { Appearance.set(context, if (night) ThemeMode.LIGHT else ThemeMode.DARK) }) {
+                                    Icon(if (night) Icons.Filled.LightMode else Icons.Filled.DarkMode, if (night) "الوضع الفاتح" else "الوضع الداكن")
+                                }
+                                IconButton(onClick = { playerSettings = true }) { Icon(Icons.Filled.Tune, "إعدادات التلاوة") }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bar),
+                        )
+                    }
+                    AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+                        MiniPlayer(sdk, recitation, paused, onOpen = { playerSettings = true })
+                    }
+                    error?.let { message ->
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            tonalElevation = 4.dp,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp).navigationBarsPadding()
+                                .clickable { recitation.clearError() },
+                        ) { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
                     }
                 }
+        
+                if (playerSettings) {
+                    RecitationSheet(
+                        sdk, recitation,
+                        onStartPage = { sdk.ayahsByPage(current).firstOrNull()?.let { recitation.play(it.surah, it.number) } },
+                        onDismiss = { playerSettings = false },
+                    )
+                }
+                }
             }
-
-            // Controls float over the page, so showing them never resizes it.
-            AnimatedVisibility(chrome, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
-                TopAppBar(
-                    title = { Text(pageLabel, style = MaterialTheme.typography.titleMedium) },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
-                    },
-                    actions = {
-                        if (playing == null) {
-                            IconButton(onClick = {
-                                sdk.ayahsByPage(current).firstOrNull()?.let { recitation.play(it.surah, it.number) }
-                            }) { Icon(Icons.Filled.PlayArrow, "استمع من أول الصفحة") }
-                        }
-                        IconButton(onClick = { sdk.toggleBookmark(current, 0, 0); bookmarkVersion++ }) {
-                            Icon(if (pageMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, "علامة الصفحة")
-                        }
-                        IconButton(onClick = { Appearance.set(context, if (night) ThemeMode.LIGHT else ThemeMode.DARK) }) {
-                            Icon(if (night) Icons.Filled.LightMode else Icons.Filled.DarkMode, if (night) "الوضع الفاتح" else "الوضع الداكن")
-                        }
-                        IconButton(onClick = { playerSettings = true }) { Icon(Icons.Filled.Tune, "إعدادات التلاوة") }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bar),
+            if (sideRef != null) {
+                SidePanel(
+                    sdk, recitation, sideRef, { selected = null }, { selected = null; open(Screen.Downloads) },
+                    Modifier.width(panelWidth).fillMaxHeight()
+                        .align(if (panelSide == PanelSide.LEFT) Alignment.CenterStart else Alignment.CenterEnd),
                 )
             }
-            AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-                MiniPlayer(sdk, recitation, paused, onOpen = { playerSettings = true })
-            }
-            error?.let { message ->
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    tonalElevation = 4.dp,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp).navigationBarsPadding()
-                        .clickable { recitation.clearError() },
-                ) { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
-            }
         }
-
-        if (playerSettings) {
-            RecitationSheet(
-                sdk, recitation,
-                onStartPage = { sdk.ayahsByPage(current).firstOrNull()?.let { recitation.play(it.surah, it.number) } },
-                onDismiss = { playerSettings = false },
-            )
-        }
-        selected?.let { ref ->
-            AyahSheet(sdk, recitation, ref, onDismiss = { selected = null })
+    }
+    Rtl {
+        if (!roomForPanel) {
+            selected?.let { ref ->
+                AyahSheet(sdk, recitation, ref, onDismiss = { selected = null }, onMoreTafsir = {
+                    selected = null
+                    open(Screen.Downloads)
+                })
+            }
         }
     }
 }
@@ -433,7 +498,10 @@ fun BookScreen(
 private const val SINGLE_PAGE_FILL = 0.94f
 
 /** Where the book stands, as the turn handlers need it. */
-private data class Spot(val current: Int, val step: Int, val canNext: Boolean, val canPrev: Boolean, val travel: Float)
+private data class Spot(
+    val current: Int, val step: Int, val canNext: Boolean, val canPrev: Boolean, val travel: Float,
+    val sidePanel: Boolean,
+)
 
 /** Playback controls along the bottom while reciting; tap it for the recitation settings. */
 @Composable
@@ -487,17 +555,60 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
 /** The tapped āyah: its text, and listen / bookmark / copy. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AyahSheet(sdk: MushafSdk, recitation: RecitationController, ref: AyahRef, onDismiss: () -> Unit) {
+private fun AyahSheet(
+    sdk: MushafSdk,
+    recitation: RecitationController,
+    ref: AyahRef,
+    onDismiss: () -> Unit,
+    onMoreTafsir: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        AyahDetails(sdk, recitation, ref, onDismiss, onMoreTafsir, Modifier.padding(bottom = 24.dp))
+    }
+}
+
+/** The āyah and its tafsīr in a panel beside the book (landscape, tablets). */
+@Composable
+private fun SidePanel(
+    sdk: MushafSdk,
+    recitation: RecitationController,
+    ref: AyahRef,
+    onClose: () -> Unit,
+    onMoreTafsir: () -> Unit,
+    modifier: Modifier,
+) {
+    Surface(modifier, tonalElevation = 2.dp) {
+        Rtl {
+            Column(Modifier.statusBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "إغلاق") }
+                }
+                AyahDetails(sdk, recitation, ref, onClose, onMoreTafsir, Modifier.navigationBarsPadding().padding(bottom = 16.dp))
+            }
+        }
+    }
+}
+
+/** What's shown for a selected āyah: its text, listen / bookmark / copy, and its tafsīr. */
+@Composable
+private fun AyahDetails(
+    sdk: MushafSdk,
+    recitation: RecitationController,
+    ref: AyahRef,
+    onDismiss: () -> Unit,
+    onMoreTafsir: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val clipboard = LocalClipboardManager.current
     val warsh = rememberWarshFont()
     val surahName = remember(ref.surah) { sdk.surahs().firstOrNull { it.number == ref.surah }?.nameArabic ?: "" }
     val ayah = remember(ref) { sdk.ayahs(ref.surah).firstOrNull { it.number == ref.ayah } }
     val page = if (ref.page != 0) ref.page else ayah?.page ?: 0
     var marked by remember(ref) { mutableStateOf(sdk.isBookmarked(page, ref.surah, ref.ayah)) }
-
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    run {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState()),
+            modifier.fillMaxWidth().padding(horizontal = 20.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("سورة $surahName", style = MaterialTheme.typography.titleLarge)
@@ -528,7 +639,45 @@ private fun AyahSheet(sdk: MushafSdk, recitation: RecitationController, ref: Aya
                     Text("نسخ الآية")
                 }
             }
-            Text("التفسير — قريبًا", style = MaterialTheme.typography.bodySmall, color = Palette.muted)
+            HorizontalDivider()
+            TafsirSection(sdk, ref, onMoreTafsir)
         }
+    }
+}
+
+/**
+ * The āyah's tafsīr: the tafāsīr on the device to choose from (the choice is remembered), and the
+ * chosen one's text — a passage per Ḥafṣ āyah when this Warsh āyah joins or splits them.
+ */
+@Composable
+private fun TafsirSection(sdk: MushafSdk, ref: AyahRef, onMore: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("tafsir", Context.MODE_PRIVATE) }
+    val installed by TafsirDownloads.installed.collectAsState()
+    LaunchedEffect(Unit) { TafsirDownloads.refresh(sdk) }
+    var chosen by remember { mutableStateOf(prefs.getString("source", Tafsirs.MUYASSAR) ?: Tafsirs.MUYASSAR) }
+    val available = remember(installed) { sdk.tafsirSources().filter { it.id in installed } }
+    val source = available.firstOrNull { it.id == chosen } ?: available.firstOrNull()
+    val passages = remember(source?.id, ref) { source?.let { sdk.tafsir(it.id, ref.surah, ref.ayah) }.orEmpty() }
+
+    Text("التفسير", style = MaterialTheme.typography.titleMedium, color = Palette.accent)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        available.forEach { t ->
+            FilterChip(
+                selected = t.id == source?.id,
+                onClick = { chosen = t.id; prefs.edit().putString("source", t.id).apply() },
+                label = { Text(t.nameArabic) },
+            )
+        }
+        AssistChip(onClick = onMore, label = { Text("تفاسير أخرى") }, leadingIcon = { Icon(Icons.Filled.Download, null) })
+    }
+    if (passages.isEmpty()) {
+        Text("لا يوجد تفسير لهذه الآية في هذا الكتاب.", color = Palette.muted, style = MaterialTheme.typography.bodyMedium)
+    }
+    passages.forEach { p ->
+        if (passages.size > 1) {
+            Text("الآية ${numeral(p.hafsAyah)} في عدّ حفص", color = Palette.muted, style = MaterialTheme.typography.labelMedium)
+        }
+        Text(p.text, style = MaterialTheme.typography.bodyLarge, lineHeight = 30.sp, color = Palette.ink)
     }
 }

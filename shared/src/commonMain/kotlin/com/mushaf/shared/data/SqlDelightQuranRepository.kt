@@ -19,6 +19,7 @@ class SqlDelightQuranRepository(
     private val seedSurahs: String? = null,
     private val seedMutun: String? = null,
     private val seedGlyphs: String? = null,
+    private val seedHafsMap: String? = null,
 ) : QuranRepository {
 
     private val db = QuranDb(driverFactory.createDriver())
@@ -39,7 +40,10 @@ class SqlDelightQuranRepository(
                     queries.insertSurah(s.number.toLong(), s.nameArabic, s.nameTransliteration, s.ayahCount.toLong())
                 }
                 ayahs.forEach { a ->
-                    queries.insertAyah(a.surah.toLong(), a.number.toLong(), a.text, a.narration.name, a.page.toLong())
+                    queries.insertAyah(
+                        a.surah.toLong(), a.number.toLong(), a.text, a.narration.name, a.page.toLong(),
+                        ArabicText.plain(a.text), ArabicText.bare(a.text), ArabicText.skeleton(a.text),
+                    )
                 }
             }
         }
@@ -48,6 +52,17 @@ class SqlDelightQuranRepository(
             seedMutun?.let { MutunParser.parse(it) }?.takeIf { it.isNotEmpty() }?.let { abyat ->
                 db.transaction {
                     abyat.forEach { b -> queries.insertBayt(b.category.toLong(), b.number.toLong(), b.first, b.second) }
+                }
+            }
+        }
+
+        if (queries.countHafsMap().executeAsOne() == 0L) {
+            seedHafsMap?.let { tsv ->
+                db.transaction {
+                    tsv.lineSequence().forEach { line ->
+                        val f = line.split('\t').mapNotNull { it.trim().toLongOrNull() }
+                        if (f.size == 4) queries.insertHafsMap(f[0], f[1], f[2], f[3])
+                    }
                 }
             }
         }
@@ -65,6 +80,27 @@ class SqlDelightQuranRepository(
             }
         }
     }
+
+    /**
+     * Āyāt whose text contains [query] (compared as [ArabicText.plain]), in muṣḥaf order — at most
+     * [limit] — and how many there are in all.
+     */
+    fun search(query: String, limit: Int): Pair<List<Ayah>, Int> {
+        val q = ArabicText.bare(query)                 // a query has no dagger alifs to fold
+        if (q.isEmpty()) return emptyList<Ayah>() to 0
+        val narration = Narration.WARSH.name
+        val total = queries.countSearch(narration, q).executeAsOne().toInt()
+        if (total > 0) return queries.searchAyahs(narration, q, limit.toLong(), ::mapAyah).executeAsList() to total
+        // Nothing as typed: try again with alifs inside words ignored («ذلك الكتاب»).
+        val s = ArabicText.skeleton(query)
+        val loose = queries.countSkeleton(narration, s).executeAsOne().toInt()
+        return queries.searchSkeleton(narration, s, limit.toLong(), ::mapAyah).executeAsList() to loose
+    }
+
+    /** The Ḥafṣ āyāt (first, last) that Warsh [surah]:[ayah] covers; itself if unknown. */
+    fun hafsRange(surah: Int, ayah: Int): Pair<Int, Int> =
+        queries.hafsRange(surah.toLong(), ayah.toLong()).executeAsOneOrNull()
+            ?.let { it.hafsFrom.toInt() to it.hafsTo.toInt() } ?: (ayah to ayah)
 
     private fun mapAyah(surah: Long, number: Long, text: String, narration: String, page: Long) =
         Ayah(surah.toInt(), number.toInt(), text, Narration.valueOf(narration), page.toInt())

@@ -2,10 +2,14 @@ package com.mushaf.shared
 
 import com.mushaf.shared.data.BookmarkRepository
 import com.mushaf.shared.data.DatabaseDriverFactory
-import com.mushaf.shared.data.QuranRepository
 import com.mushaf.shared.data.RecitationPlanner
 import com.mushaf.shared.data.Reciters
 import com.mushaf.shared.data.SqlDelightQuranRepository
+import com.mushaf.shared.data.TafsirJson
+import com.mushaf.shared.data.TafsirRepository
+import com.mushaf.shared.data.Tafsirs
+import com.mushaf.shared.domain.TafsirPassage
+import com.mushaf.shared.domain.TafsirSource
 import com.mushaf.shared.domain.Ayah
 import com.mushaf.shared.domain.Bayt
 import com.mushaf.shared.domain.Bookmark
@@ -19,8 +23,8 @@ import com.mushaf.shared.domain.Surah
 /**
  * Single entry point for the native UIs. Pass the bundled seed files (read via platform
  * [com.mushaf.shared.data.ResourceReader]) to populate the DB on first run.
- *   - Android: `MushafSdk(DatabaseDriverFactory(ctx), ayat, surahs, mutun, glyphs)`
- *   - Swift:   `MushafSdk(driverFactory:ayatText:surahsText:mutunText:glyphsText:)`
+ *   - Android: `MushafSdk(DatabaseDriverFactory(ctx), ayat, surahs, mutun, glyphs, hafsMap, muyassar)`
+ *   - Swift:   `MushafSdk(driverFactory:ayatText:surahsText:mutunText:glyphsText:hafsMapText:muyassarText:)`
  */
 class MushafSdk(
     driverFactory: DatabaseDriverFactory,
@@ -28,12 +32,19 @@ class MushafSdk(
     surahsText: String?,
     mutunText: String?,
     glyphsText: String?,
+    hafsMapText: String?,
+    muyassarText: String?,
 ) {
     // Explicit no-seed constructor so Swift/Kotlin get `MushafSdk(driverFactory:)`.
-    constructor(driverFactory: DatabaseDriverFactory) : this(driverFactory, null, null, null, null)
+    constructor(driverFactory: DatabaseDriverFactory) : this(driverFactory, null, null, null, null, null, null)
 
-    private val repository: QuranRepository =
-        SqlDelightQuranRepository(driverFactory, ayatText, surahsText, mutunText, glyphsText)
+    private val repository = SqlDelightQuranRepository(driverFactory, ayatText, surahsText, mutunText, glyphsText, hafsMapText)
+    private val tafsirRepository = TafsirRepository(driverFactory).also { tafsirs ->
+        // al-Muyassar comes with the app: store it the first time.
+        if (muyassarText != null && !tafsirs.has(Tafsirs.MUYASSAR)) {
+            tafsirs.import(Tafsirs.MUYASSAR, TafsirJson.parseTsv(muyassarText))
+        }
+    }
 
     private val bookmarkRepository = BookmarkRepository(driverFactory)
     private val recitationPlanner = RecitationPlanner(repository)
@@ -58,6 +69,50 @@ class MushafSdk(
     fun playlistPosition(
         items: List<RecitationItem>, surah: Int, ayah: Int, repeat: Int, round: Int, repeatEach: Int, rounds: Int,
     ): Int = recitationPlanner.position(items, surah, ayah, repeat, round, repeatEach, rounds)
+
+    // Search
+
+    /**
+     * Āyāt containing [query] — vowels and Qur'anic marks ignored, letter forms folded — in muṣḥaf
+     * order, at most [limit]. [searchCount] gives how many match in all.
+     */
+    fun search(query: String, limit: Int): List<Ayah> = repository.search(query, limit).first
+    fun searchCount(query: String): Int = repository.search(query, 0).second
+
+    // Tafsīr
+
+    /** Every tafsīr the app knows, bundled first then smallest to largest. */
+    fun tafsirSources(): List<TafsirSource> = Tafsirs.all
+
+    /** Ids of the tafāsīr on the device. */
+    fun installedTafsirs(): Set<String> = tafsirRepository.installed()
+
+    /**
+     * What tafsīr [sourceId] says on Warsh [surah]:[ayah]: one passage per Ḥafṣ āyah it covers (a
+     * Warsh āyah can join or split Ḥafṣ ones). Empty if that tafsīr isn't on the device.
+     */
+    fun tafsir(sourceId: String, surah: Int, ayah: Int): List<TafsirPassage> {
+        val (from, to) = repository.hafsRange(surah, ayah)
+        return tafsirRepository.passages(sourceId, surah, from, to)
+    }
+
+    /** Store a downloaded tafsīr file ([json], as published); returns how many āyāt it covers. */
+    fun importTafsir(sourceId: String, json: String): Int = tafsirRepository.import(sourceId, TafsirJson.parse(json))
+
+    fun removeTafsir(sourceId: String) = tafsirRepository.remove(sourceId)
+
+    // Downloads
+
+    /**
+     * Every audio file of a reciter, to keep on the device: one per āyah, or one per sūrah for a
+     * timed reciter (whose timings are fetched alongside, [Reciter.timingUrl]).
+     */
+    fun audioFiles(reciterId: String): List<String> {
+        val r = Reciters.byId(reciterId)
+        val surahs = repository.surahs()
+        return if (r.isTimed) surahs.map { r.surahUrl(it.number) }
+        else surahs.flatMap { s -> (1..s.ayahCount).map { r.url(s.number, it) } }
+    }
 
     /** Saved places, newest first. A page bookmark has `surah == ayah == 0`. */
     fun bookmarks(): List<Bookmark> = bookmarkRepository.all()

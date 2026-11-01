@@ -1,6 +1,15 @@
 package com.mushaf.android.ui
 
 import androidx.activity.compose.BackHandler
+import com.mushaf.android.data.ReadingPosition
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -15,6 +24,8 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mushaf.android.audio.RecitationController
 import com.mushaf.android.data.Appearance
+import com.mushaf.android.data.PanelSide
 import com.mushaf.android.data.ThemeMode
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.Bookmark
@@ -56,6 +68,8 @@ sealed interface Screen {
     data object Bookmarks : Screen
     data object Mutun : Screen
     data class Matn(val category: Int) : Screen
+    data object Downloads : Screen
+    data object Search : Screen
 }
 
 /** The app: a simple screen stack with the system back gesture. */
@@ -67,19 +81,21 @@ fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? 
     BackHandler(enabled = stack.size > 1) { back() }
 
     when (val screen = stack.last()) {
-        Screen.Home -> HomeScreen(sdk, open)
+        Screen.Home -> HomeScreen(sdk, recitation, open)
         is Screen.Book -> key(screen) {
-            BookScreen(sdk, recitation, screen.page, screen.select, back, debugFlip.takeIf { screen == launch })
+            BookScreen(sdk, recitation, screen.page, screen.select, back, open, debugFlip.takeIf { screen == launch })
         }
         Screen.Bookmarks -> BookmarksScreen(sdk, open, back)
         Screen.Mutun -> MutunScreen(sdk, open, back)
         is Screen.Matn -> MatnScreen(sdk, screen.category, back)
+        Screen.Downloads -> DownloadsScreen(sdk, back)
+        Screen.Search -> SearchScreen(sdk, open, back)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Bar(title: String, onBack: (() -> Unit)? = null) {
+internal fun Bar(title: String, onBack: (() -> Unit)? = null) {
     TopAppBar(
         title = { Text(title) },
         navigationIcon = {
@@ -123,17 +139,43 @@ private fun AppearanceRow() {
             }
         },
     )
+    // Where the āyah and its tafsīr open beside the book, in landscape and on tablets.
+    val side by Appearance.panelSide.collectAsState()
+    val sides = listOf(PanelSide.RIGHT to "يمين", PanelSide.LEFT to "يسار")
+    ListItem(
+        headlineContent = { Text("موضع لوحة الآية والتفسير", style = MaterialTheme.typography.titleMedium) },
+        supportingContent = { Text("بجانب المصحف، في الوضع الأفقي وعلى الأجهزة اللوحية", color = Palette.muted) },
+        trailingContent = {
+            SingleChoiceSegmentedButtonRow {
+                sides.forEachIndexed { i, (value, label) ->
+                    SegmentedButton(
+                        selected = side == value,
+                        onClick = { Appearance.setPanelSide(context, value) },
+                        shape = SegmentedButtonDefaults.itemShape(i, sides.size),
+                        icon = {},
+                    ) { Text(label) }
+                }
+            }
+        },
+    )
 }
 
 @Composable
-fun HomeScreen(sdk: MushafSdk, open: (Screen) -> Unit) {
+fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) -> Unit) {
+    val context = LocalContext.current
     val surahs = remember { sdk.surahs() }
     Rtl {
         Scaffold(topBar = { Bar("ورش") }) { padding ->
             LazyColumn(contentPadding = padding) {
-                item { NavRow(Icons.AutoMirrored.Filled.MenuBook, "المصحف") { open(Screen.Book(1)) } }
+                // Back in the index by mistake? The way back to the page — or to the recitation.
+                item { ContinueCard(sdk, recitation, open) }
+                item {
+                    NavRow(Icons.AutoMirrored.Filled.MenuBook, "المصحف") { open(Screen.Book(ReadingPosition.page(context))) }
+                }
+                item { NavRow(Icons.Filled.Search, "البحث في القرآن") { open(Screen.Search) } }
                 item { NavRow(Icons.Filled.Bookmarks, "العلامات") { open(Screen.Bookmarks) } }
                 item { NavRow(Icons.AutoMirrored.Filled.LibraryBooks, "متون التجويد والقراءات") { open(Screen.Mutun) } }
+                item { NavRow(Icons.Filled.Download, "التنزيلات: المصحف والتلاوات والتفاسير") { open(Screen.Downloads) } }
                 item { AppearanceRow() }
                 item {
                     Text("السور", color = Palette.accent, style = MaterialTheme.typography.labelLarge,
@@ -232,6 +274,49 @@ fun MatnScreen(sdk: MushafSdk, category: Int, onBack: () -> Unit) {
                         Text(b.second, fontSize = 18.sp, modifier = Modifier.weight(1f))
                     }
                     HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * At the top of the index: while a recitation plays, what's being recited — pause, and back to its
+ * page; otherwise the page last read, to carry on from.
+ */
+@Composable
+private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open: (Screen) -> Unit) {
+    val context = LocalContext.current
+    val playing by recitation.playing.collectAsState()
+    val paused by recitation.isPaused.collectAsState()
+    val now = playing
+    val lastPage = remember { ReadingPosition.page(context) }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Green,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .clickable { open(Screen.Book(now?.page ?: lastPage)) },
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (now != null) {
+                ReciterAvatar(recitation.reciter, 40.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    val surah = remember(now.surah) { sdk.surahs().firstOrNull { it.number == now.surah }?.nameArabic ?: "" }
+                    Text("سورة $surah · الآية ${numeral(now.ayah)}", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                    Text("العودة إلى المصحف · صفحة ${numeral(now.page)}", color = Gold, style = MaterialTheme.typography.labelMedium)
+                }
+                IconButton(onClick = recitation::togglePause) {
+                    Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (paused) "استمرار" else "إيقاف مؤقت", tint = Gold)
+                }
+            } else {
+                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = Gold)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("متابعة القراءة", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                    Text("صفحة ${numeral(lastPage)}", color = Gold, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

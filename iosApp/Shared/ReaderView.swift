@@ -18,12 +18,15 @@ func numeral(_ n: Int) -> String {
 }
 
 /// An āyah on screen. `page` is where it was tapped (0 if unknown, e.g. opened from elsewhere).
-struct AyahRef: Hashable { let surah: Int32; let ayah: Int32; var page: Int32 = 0 }
+struct AyahRef: Hashable, Identifiable {
+    let surah: Int32; let ayah: Int32; var page: Int32 = 0
+    var id: String { "\(surah):\(ayah)" }
+}
 
 /// Base URL for the Warsh HD page images.
 /// DEV-ONLY: KFGQPC proprietary pages served from the source app's R2 bucket — never ship this.
-private let hdPageBase = "https://pub-2c9250476682477b9396d119c306fa11.r2.dev/warshHDAzra9"
-private let hdPageCount = 604
+let hdPageBase = "https://pub-2c9250476682477b9396d119c306fa11.r2.dev/warshHDAzra9"
+let hdPageCount = 604
 private let pageAspect: CGFloat = 2520.0 / 3858.0 // width / height
 private let singlePageFill: CGFloat = 0.94             // of the height, for a single page in a tall space
 
@@ -43,6 +46,7 @@ struct ReaderView: View {
     @StateObject private var player: RecitationPlayer
     @State private var path: [Route] = ReaderView.launchPath()
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
+    @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
 
     /// Open the book where the reader left off — at al-Fātiḥa the first time; back leads to the
     /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` open somewhere else (for testing).
@@ -64,7 +68,9 @@ struct ReaderView: View {
             ayatText: reader.readText(name: "quran-warsh.txt"),
             surahsText: reader.readText(name: "quran-surahs.txt"),
             mutunText: reader.readText(name: "mutun.tsv"),
-            glyphsText: reader.readText(name: "glyphs.tsv")
+            glyphsText: reader.readText(name: "glyphs.tsv"),
+            hafsMapText: reader.readText(name: "warsh-hafs.tsv"),
+            muyassarText: reader.readText(name: "tafsir-muyassar.tsv")
         )
         self.sdk = sdk
         _player = StateObject(wrappedValue: RecitationPlayer(sdk: sdk))
@@ -73,15 +79,23 @@ struct ReaderView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                // Back in the index by mistake? The way back to the page — or to the recitation.
+                Section { ContinueCard(sdk: sdk) }
                 Section {
-                    NavigationLink(value: Route.book(1)) {
+                    NavigationLink(value: Route.book(ReadingPosition.page)) {
                         Label("المصحف", systemImage: "book")
                     }
                     NavigationLink(value: Route.mutun) {
                         Label("متون التجويد والقراءات", systemImage: "text.book.closed")
                     }
+                    NavigationLink(value: Route.search) {
+                        Label("البحث في القرآن", systemImage: "magnifyingglass")
+                    }
                     NavigationLink(value: Route.bookmarks) {
                         Label("العلامات", systemImage: "bookmark")
+                    }
+                    NavigationLink(value: Route.downloads) {
+                        Label("التنزيلات: المصحف والتلاوات والتفاسير", systemImage: "arrow.down.circle")
                     }
                 }
                 Section("المظهر") {
@@ -90,6 +104,15 @@ struct ReaderView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    // Where the āyah and its tafsīr open beside the book (Mac, iPad).
+                    LabeledContent("موضع لوحة الآية والتفسير") {
+                        Picker("موضع لوحة الآية والتفسير", selection: $panelSide) {
+                            ForEach(PanelSide.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 160)
+                    }
                 }
                 Section("السور") {
                     ForEach(sdk.surahs(), id: \.number) { surah in
@@ -112,6 +135,8 @@ struct ReaderView: View {
                 case .bookmarks: BookmarksView(sdk: sdk)
                 case .mutun: MutunListView(sdk: sdk)
                 case .matn(let c): MatnView(sdk: sdk, category: c)
+                case .downloads: DownloadsView(sdk: sdk)
+                case .search: SearchView(sdk: sdk)
                 }
             }
         }
@@ -206,11 +231,13 @@ struct ReaderView: View {
     #endif
 }
 
-private enum Route: Hashable {
+enum Route: Hashable {
     case book(Int, AyahRef? = nil)   // page, and optionally an āyah to open selected
     case bookmarks
     case mutun
     case matn(Int32)
+    case downloads
+    case search
 }
 
 // MARK: - Book: pages turn like an Arabic book
@@ -220,6 +247,10 @@ struct BookView: View {
     @EnvironmentObject private var player: RecitationPlayer
     @Environment(\.colorScheme) private var scheme
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
+    @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     @State private var page: Int
     @State private var turnDir = 0            // 0 idle · 1 forward · -1 back
     @State private var progress: Double = 0   // 0…1 through the current turn
@@ -304,9 +335,6 @@ struct BookView: View {
         return "صفحة \(numeral(current)) / \(numeral(hdPageCount))"
     }
 
-    private var panelShown: Binding<Bool> {
-        Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })
-    }
 
     /// The toolbar ribbon marks the right-hand (odd) page of a spread, or the single page shown.
     private var pageMarked: Bool {
@@ -320,24 +348,19 @@ struct BookView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            book(in: geo.size)
-                .frame(width: geo.size.width, height: geo.size.height)
-                // The book draws and turns its own pages: left-to-right coordinates, whatever the
-                // app's direction, so drags and curls read the same everywhere.
-                .environment(\.layoutDirection, .leftToRight)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 10)
-                        .onChanged { v in follow(v.translation.width, grabY: v.startLocation.y) }
-                        .onEnded { _ in release() }
-                )
-                .onAppear { containerSize = geo.size }
-                .onChange(of: geo.size) { _, new in containerSize = new }
+        // The āyah panel sits beside the book, on the side chosen in settings — or, on a phone,
+        // comes up as a sheet. Laid out left-to-right so "left" means left.
+        // Explicit widths: the panel keeps its width and the book takes exactly what's left.
+        GeometryReader { outer in
+            let panel = showsSidePanel ? min(360, outer.size.width * 0.42) : 0
+            HStack(spacing: 0) {
+                if showsSidePanel, panelSide == .left { sidePanel.frame(width: panel); Divider() }
+                bookCanvas.frame(width: max(0, outer.size.width - panel - (panel > 0 ? 1 : 0)))
+                if showsSidePanel, panelSide == .right { Divider(); sidePanel.frame(width: panel) }
+            }
         }
-        // Around the page: light grey by day, pure black at night (an OLED screen switches it off).
-        .background(scheme == .dark ? Color.black : Color(white: 0.93))
-        .clipped()
+        .environment(\.layoutDirection, .leftToRight)
+        .animation(.easeInOut(duration: 0.2), value: selected)
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.leftArrow) { turn(1); return .handled }    // next page lies to the left
@@ -347,24 +370,40 @@ struct BookView: View {
             PageImages.shared.prefetch(around: current)
             ReadingPosition.page = current
         }
-        .onChange(of: player.playing) { _, now in followRecitation(now) }
+        // When the panel narrows a spread to one page, keep the page the selected āyah is on (a
+        // spread shows the right-hand page alone otherwise).
+        .onChange(of: selected) { _, _ in keepSelectedPageInView() }
+        .onChange(of: containerSize) { _, _ in keepSelectedPageInView() }
+        .onChange(of: player.playing) { _, now in
+            followRecitation(now)
+            // …and while reciting, to the āyah being recited.
+            if showsSidePanel, let now, now.ref.surah != selected?.surah || now.ref.ayah != selected?.ayah {
+                selected = AyahRef(surah: now.ref.surah, ayah: now.ref.ayah, page: Int32(now.page))
+            }
+        }
         .overlay(alignment: .bottom) { recitationError }
         #if os(macOS)
         .onAppear { installTrackpadSwipe() }
         .onDisappear { removeTrackpadSwipe() }
         #endif
-        .inspector(isPresented: panelShown) {
-            if let ref = selected { AyahPanel(sdk: sdk, ref: ref) }
+        #if os(iOS)
+        .sheet(item: Binding(get: { showsSidePanel ? nil : selected }, set: { selected = $0 })) { ref in
+            AyahPanel(sdk: sdk, ref: ref, onClose: { selected = nil })
+                .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
+        #endif
         .navigationTitle("مصحف ورش")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)   // a small title: the page gets the room
         // Full-screen reading: the bars hide shortly after opening and with a tap on the page,
         // and the book then takes the whole screen — in landscape, the spread its full height.
+        // The bars float over the book, which always fills the screen: showing or hiding them
+        // never resizes the page (it used to, and the page jumped on every tap).
         .toolbar(chrome ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .statusBarHidden(!chrome)
         .persistentSystemOverlays(chrome ? .automatic : .hidden)
-        .ignoresSafeArea(.container, edges: chrome ? [] : .all)
+        .ignoresSafeArea(.container, edges: .all)
         .task {
             try? await Task.sleep(for: .seconds(2.5))
             withAnimation(.easeInOut(duration: 0.25)) { chrome = false }
@@ -389,12 +428,62 @@ struct BookView: View {
                     Image(systemName: pageMarked ? "bookmark.fill" : "bookmark")
                 }
                 .help(pageMarked ? "إزالة علامة الصفحة" : "علامة على هذه الصفحة")
+                NavigationLink(value: Route.search) { Image(systemName: "magnifyingglass") }
+                    .help("البحث في القرآن")
                 Button { appearance = scheme == .dark ? .light : .dark } label: {
                     Image(systemName: scheme == .dark ? "sun.max" : "moon")
                 }
                 .help(scheme == .dark ? "الوضع الفاتح" : "الوضع الداكن")
             }
         }
+    }
+
+    private func keepSelectedPageInView() {
+        guard let sel = selected, sel.page > 0, !animating, turnDir == 0, !isSpread(containerSize) else { return }
+        if Int(sel.page) != current { page = Int(sel.page) }
+    }
+
+    /// The selected āyah's panel, beside the book.
+    @ViewBuilder
+    private var sidePanel: some View {
+        if let ref = selected {
+            AyahPanel(sdk: sdk, ref: ref, onClose: { selected = nil })
+                .background(.background)
+                .clipped()
+                .transition(.move(edge: panelSide == .left ? .leading : .trailing))
+        }
+    }
+
+    /// A side panel where there's room (Mac, iPad); a sheet on a phone.
+    private var showsSidePanel: Bool {
+        guard selected != nil else { return false }
+        #if os(iOS)
+        return sizeClass != .compact
+        #else
+        return true
+        #endif
+    }
+
+    /// The pages themselves, drawn and turned left-to-right whatever the app's direction.
+    private var bookCanvas: some View {
+        GeometryReader { geo in
+            book(in: geo.size)
+                .frame(width: geo.size.width, height: geo.size.height)
+                // The book draws and turns its own pages: left-to-right coordinates, whatever the
+                // app's direction, so drags and curls read the same everywhere.
+                .environment(\.layoutDirection, .leftToRight)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { v in follow(v.translation.width, grabY: v.startLocation.y) }
+                        .onEnded { _ in release() }
+                )
+                .onAppear { containerSize = geo.size }
+                .onChange(of: geo.size) { _, new in containerSize = new }
+        }
+        // Around the page: light grey by day, pure black at night (an OLED screen switches it off).
+        .background(scheme == .dark ? Color.black : Color(white: 0.93))
+        .clipped()
     }
 
     // MARK: Recitation
@@ -564,7 +653,7 @@ struct BookView: View {
         }
         if turnDir != dir {
             turnDir = dir
-            selected = nil
+            if !showsSidePanel { selected = nil }   // a side panel stays, and follows the page
             // Grab near the top and the top corner leads; near the bottom, the bottom corner does.
             if let y = grabY, containerSize.height > 0 {
                 tilt = Double(0.5 - min(max(y / containerSize.height, 0), 1)) * 0.3
@@ -583,7 +672,7 @@ struct BookView: View {
 
     private func turn(_ delta: Int) {
         guard !animating, delta > 0 ? canGoNext : canGoPrev else { return }
-        selected = nil
+        if !showsSidePanel { selected = nil }
         tilt = 0.12
         turnDir = delta
         progress = 0
@@ -596,7 +685,13 @@ struct BookView: View {
         withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
             progress = target
         } completion: {
-            if target == 1 { page = current + turnDir * step }
+            if target == 1 {
+                page = current + turnDir * step
+                // Reading with the side panel open: it moves on to the new page's first āyah.
+                if showsSidePanel, let first = sdk.ayahsByPage(page: Int32(current)).first {
+                    selected = AyahRef(surah: first.surah, ayah: first.number, page: Int32(current))
+                }
+            }
             turnDir = 0
             progress = 0
             animating = false
@@ -782,9 +877,11 @@ final class PageImages: ObservableObject {
         }
     }
 
+    /// A page from the device, or fetched and kept there (Storage) so it's never downloaded twice.
     nonisolated private static func download(_ url: URL, maxPixel: Int) async -> CGImage? {
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let file = Storage.page(Int(url.deletingPathExtension().lastPathComponent) ?? 0)
+        if !Storage.exists(file) { try? await Storage.fetch(url, to: file) }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
@@ -799,6 +896,7 @@ struct AyahPanel: View {
     let sdk: MushafSdk
     @EnvironmentObject private var player: RecitationPlayer
     let ref: AyahRef
+    var onClose: (() -> Void)? = nil
     @State private var marked = false
 
     var body: some View {
@@ -806,7 +904,15 @@ struct AyahPanel: View {
         let text = sdk.ayahs(surah: ref.surah).first { $0.number == ref.ayah }?.text ?? ""
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("سورة \(surahName)").font(.title2.bold())
+                HStack {
+                    Text("سورة \(surahName)").font(.title2.bold())
+                    Spacer()
+                    if let onClose {
+                        Button(action: onClose) { Image(systemName: "xmark.circle.fill").font(.title2) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .help("إغلاق")
+                    }
+                }
                 Text("الآية \(numeral(Int(ref.ayah)))").foregroundStyle(.secondary)
                 Divider()
                 Text(text)
@@ -826,13 +932,13 @@ struct AyahPanel: View {
                     }
                     Button { copy(text) } label: { Label("نسخ الآية", systemImage: "doc.on.doc") }
                 }
-                Text("التفسير والتلاوة — قريبًا").font(.footnote).foregroundStyle(.secondary)
+                Divider()
+                TafsirSection(sdk: sdk, ref: ref)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
         .environment(\.layoutDirection, .rightToLeft)
-        .inspectorColumnWidth(min: 260, ideal: 320, max: 440)
         .onAppear { refreshMark() }
         .onChange(of: ref) { _, _ in refreshMark() }
     }
@@ -987,6 +1093,44 @@ extension View {
     /// Inverted with hues turned back round (the night look without stroke weighting), if [on].
     @ViewBuilder func colorInvert(_ on: Bool) -> some View {
         if on { self.colorInvert().hueRotation(.degrees(180)) } else { self }
+    }
+}
+
+/// At the top of the index: while a recitation plays, what's being recited — pause, and back to
+/// its page; otherwise the page last read, to carry on from.
+struct ContinueCard: View {
+    let sdk: MushafSdk
+    @EnvironmentObject private var player: RecitationPlayer
+
+    var body: some View {
+        let now = player.playing
+        let page = now?.page ?? ReadingPosition.page
+        NavigationLink(value: Route.book(page)) {
+            HStack(spacing: 12) {
+                if let now, let reciter = player.reciter {
+                    ReciterAvatar(reciter: reciter, size: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        let surah = sdk.surahs().first { $0.number == now.ref.surah }?.nameArabic ?? ""
+                        Text("سورة \(surah) · الآية \(numeral(Int(now.ref.ayah)))").font(.headline).foregroundStyle(.white)
+                        Text("العودة إلى المصحف · صفحة \(numeral(now.page))").font(.caption).foregroundStyle(Color.mushafGold)
+                    }
+                    Spacer()
+                    Button { player.togglePause() } label: {
+                        Image(systemName: player.isPaused ? "play.fill" : "pause.fill").font(.title3).foregroundStyle(Color.mushafGold)
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Image(systemName: "book.fill").foregroundStyle(Color.mushafGold)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("متابعة القراءة").font(.headline).foregroundStyle(.white)
+                        Text("صفحة \(numeral(page))").font(.caption).foregroundStyle(Color.mushafGold)
+                    }
+                    Spacer()
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .listRowBackground(Color.mushafGreen)
     }
 }
 

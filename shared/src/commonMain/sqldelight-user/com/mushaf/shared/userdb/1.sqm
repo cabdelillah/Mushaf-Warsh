@@ -1,0 +1,8 @@
+-- v1 → v2: tafsīr, alongside the bookmarks already there.
+CREATE TABLE tafsir (
+  source TEXT NOT NULL,
+  surah INTEGER NOT NULL,
+  ayah INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (source, surah, ayah)
+);

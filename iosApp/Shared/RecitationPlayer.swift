@@ -265,7 +265,7 @@ final class RecitationPlayer: ObservableObject {
             if loadedSurah != it.surah {
                 player.removeAllItems()
                 queued = [:]
-                guard let url = URL(string: reciter.surahUrl(surah: it.surah)) else { fail(); return }
+                guard let url = Self.playable(reciter.id, reciter.surahUrl(surah: it.surah)) else { fail(); return }
                 let item = AVPlayerItem(url: url)
                 timedItem = item
                 loadedSurah = it.surah
@@ -282,10 +282,15 @@ final class RecitationPlayer: ObservableObject {
         }
     }
 
+    /// Where to play a reciter's file from: the downloaded copy if there is one.
+    private static func playable(_ reciterId: String, _ url: String) -> URL? {
+        DownloadCenter.localAudio(reciterId, url) ?? URL(string: url)
+    }
+
     // MARK: One file per āyah
 
     private func enqueue(_ i: Int) {
-        guard i < items.count, let url = URL(string: items[i].url) else { return }
+        guard i < items.count, let reciter = active, let url = Self.playable(reciter.id, items[i].url) else { return }
         let item = AVPlayerItem(url: url)
         queued[ObjectIdentifier(item)] = i
         player.insert(item, after: nil)
@@ -309,7 +314,10 @@ final class RecitationPlayer: ObservableObject {
     private func span(_ reciter: Reciter, surah: Int32, ayah: Int32) async -> Span? {
         let k = key(reciter, surah)
         if timings[k] == nil, let url = URL(string: reciter.timingUrl(surah: surah)) {
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
+            // Kept on the device after the first fetch.
+            let file = Storage.timings(reciter.id, surah)
+            if !Storage.exists(file) { try? await Storage.fetch(url, to: file) }
+            guard let data = try? Data(contentsOf: file),
                   let rows = try? JSONDecoder().decode([TimingRow].self, from: data) else { return nil }
             timings[k] = Dictionary(rows.map { (Int32($0.ayah), Span(start: $0.start_time, end: $0.end_time)) },
                                     uniquingKeysWith: { first, _ in first })

@@ -26,6 +26,14 @@ enum ThemeMode: String, CaseIterable, Identifiable {
     static let storageKey = "appearance"
 }
 
+/// Which side of the book the āyah and tafsīr panel opens on (saved as "panelSide").
+enum PanelSide: String, CaseIterable, Identifiable {
+    case right, left
+    var id: String { rawValue }
+    var label: String { self == .right ? "يمين" : "يسار" }
+    static let storageKey = "panelSide"
+}
+
 /// The deep green and gold of the app: the same in light and dark.
 extension Color {
     static let mushafGreen = Color(red: 0x0B / 255, green: 0x4A / 255, blue: 0x38 / 255)

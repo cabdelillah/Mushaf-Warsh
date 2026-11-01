@@ -3,7 +3,7 @@ package com.mushaf.shared.data
 import app.cash.sqldelight.db.SqlDriver
 
 /** Bump the suffix whenever the bundled seed changes, to force a fresh dev DB. */
-const val DATABASE_NAME = "mushaf_v4.db"
+const val DATABASE_NAME = "mushaf_v5.db"
 
 /** The reader's own data (bookmarks). Never renamed: reseeding content must not wipe it. */
 internal const val USER_DATABASE_NAME = "mushaf_user.db"

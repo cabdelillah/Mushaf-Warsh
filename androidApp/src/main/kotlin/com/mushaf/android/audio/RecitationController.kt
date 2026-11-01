@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.mushaf.android.data.AudioDownloads
 import com.mushaf.android.ui.numeral
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.data.Reciters
@@ -241,7 +242,8 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
         return chunk.mapIndexed { i, it ->
             val previous = chunk.getOrNull(i - 1)
             repeat = if (i == 0 || (previous != null && previous.surah == it.surah && previous.ayah == it.ayah)) repeat + 1 else 1
-            val uri = Uri.parse(it.url)
+            // A downloaded recitation plays from the device.
+            val uri = AudioDownloads.local(context, r.id, it.url)?.let(Uri::fromFile) ?: Uri.parse(it.url)
             val builder = MediaItem.Builder()
                 .setMediaId("${it.surah}:${it.ayah}:${it.page}:$repeat")
                 .setUri(uri)

@@ -3,7 +3,6 @@ package com.mushaf.android.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.ConnectivityManager
 import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
@@ -18,14 +17,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.net.URL
 
 /**
- * Mushaf page images: kept on the device (the whole muṣḥaf is fetched in the background on Wi-Fi,
- * so reading never waits on the network), decoded at half size, laid out for the screen's shape
+ * Mushaf page images: kept on the device once seen (and the whole muṣḥaf on request, from the
+ * downloads screen, so reading never waits on the network), decoded at half size, laid out for the screen's shape
  * ([PageLayout]), and kept in memory for the pages around where you're reading, so a turn never
  * shows a spinner under the lifting page.
  */
@@ -62,7 +63,10 @@ object PageImages {
     private val _saved = MutableStateFlow(0)
     /** How many pages are on the device. */
     val saved: StateFlow<Int> = _saved
-    private var downloading = false
+    private val _downloading = MutableStateFlow(false)
+    /** Whether the whole muṣḥaf is being downloaded. */
+    val downloading: StateFlow<Boolean> = _downloading
+    private var download: Job? = null
 
     private val _version = MutableStateFlow(0)
     /** Bumps whenever a page finishes loading, so pages waiting for it redraw. */
@@ -158,33 +162,47 @@ object PageImages {
         prefetch(context, page)
     }
 
-    /**
-     * Fetch every page not yet on the device, a few at a time, in the background. Only on an
-     * unmetered connection (Wi-Fi): the muṣḥaf is about 240 MB.
-     */
+    /** Count the pages on the device (for [saved]). */
+    fun countSaved(context: Context) {
+        val dir = dir(context.applicationContext)
+        _saved.value = (1..PAGE_COUNT).count { File(dir, "$it.jpg").exists() }
+    }
+
+    /** Fetch every page not yet on the device — about 240 MB — a few at a time, in the background. */
     fun downloadAll(context: Context) {
+        if (_downloading.value) return
         val app = context.applicationContext
         val dir = dir(app)
-        _saved.value = (1..PAGE_COUNT).count { File(dir, "$it.jpg").exists() }
-        val connectivity = app.getSystemService(ConnectivityManager::class.java)
-        if (downloading || _saved.value == PAGE_COUNT || connectivity.isActiveNetworkMetered) return
-        downloading = true
         val missing = (1..PAGE_COUNT).filter { !File(dir, "$it.jpg").exists() }.toMutableList()
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                coroutineScope {
-                    repeat(3) {
-                        launch {
-                            while (true) {
-                                val page = synchronized(missing) { missing.removeFirstOrNull() } ?: break
-                                if (runCatching { fetch(app, page) }.isSuccess) _saved.update { it + 1 }
+        _downloading.value = true
+        download = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        repeat(3) {
+                            launch {
+                                while (isActive) {
+                                    val page = synchronized(missing) { missing.removeFirstOrNull() } ?: break
+                                    val had = File(dir, "$page.jpg").exists()
+                                    if (runCatching { fetch(app, page) }.isSuccess && !had) _saved.update { it + 1 }
+                                }
                             }
                         }
                     }
                 }
+            } finally {
+                _downloading.value = false
             }
-            downloading = false
         }
+    }
+
+    fun stopDownload() { download?.cancel() }
+
+    /** Remove the downloaded pages (they come back one by one as they're read). */
+    fun deleteAll(context: Context) {
+        stopDownload()
+        dir(context.applicationContext).listFiles()?.forEach { it.delete() }
+        _saved.value = 0
     }
 
     /** Where the pages are kept: app storage, which (unlike the cache) the system never clears. */

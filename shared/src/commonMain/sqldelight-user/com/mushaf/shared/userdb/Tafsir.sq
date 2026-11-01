@@ -1,0 +1,24 @@
+-- Tafsīr text, by Ḥafṣ numbering (how the sources are published). Kept in the user database so a
+-- reseed of the Qur'an content never deletes what the reader downloaded.
+CREATE TABLE tafsir (
+  source TEXT NOT NULL,
+  surah INTEGER NOT NULL,
+  ayah INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (source, surah, ayah)
+);
+
+insertTafsir:
+INSERT OR REPLACE INTO tafsir(source, surah, ayah, text) VALUES (?, ?, ?, ?);
+
+tafsirRange:
+SELECT ayah, text FROM tafsir WHERE source = ? AND surah = ? AND ayah BETWEEN ? AND ? ORDER BY ayah;
+
+installedSources:
+SELECT source FROM tafsir GROUP BY source;
+
+countSource:
+SELECT count(*) FROM tafsir WHERE source = ?;
+
+deleteSource:
+DELETE FROM tafsir WHERE source = ?;

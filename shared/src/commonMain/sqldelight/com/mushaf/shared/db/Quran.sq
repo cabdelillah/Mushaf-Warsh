@@ -11,6 +11,12 @@ CREATE TABLE ayah (
   text TEXT NOT NULL,
   narration TEXT NOT NULL,
   page INTEGER NOT NULL DEFAULT 0,
+  -- The text with its marks removed and letter variants folded (ArabicText.plain), for search.
+  plain TEXT NOT NULL DEFAULT '',
+  -- The same with the dagger alif dropped (ArabicText.bare): «إله», «الرحمن» as people type them.
+  bare TEXT NOT NULL DEFAULT '',
+  -- No alif inside a word (ArabicText.skeleton): the fallback for queries spelled either way.
+  skeleton TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (surah, number, narration)
 );
 
@@ -37,6 +43,15 @@ CREATE TABLE glyph (
 
 CREATE INDEX glyph_page ON glyph(page);
 
+-- Each Warsh āyah's Ḥafṣ āyāt (tafsīrs are numbered by Ḥafṣ): [hafsFrom, hafsTo] in the same sūrah.
+CREATE TABLE hafs_map (
+  surah INTEGER NOT NULL,
+  ayah INTEGER NOT NULL,
+  hafsFrom INTEGER NOT NULL,
+  hafsTo INTEGER NOT NULL,
+  PRIMARY KEY (surah, ayah)
+);
+
 countAyahs:
 SELECT count(*) FROM ayah;
 
@@ -47,7 +62,28 @@ firstPageOfSurah:
 SELECT coalesce(min(page), 1) FROM ayah WHERE surah = ? AND narration = ?;
 
 insertAyah:
-INSERT OR REPLACE INTO ayah(surah, number, text, narration, page) VALUES (?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO ayah(surah, number, text, narration, page, plain, bare, skeleton) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+searchAyahs:
+SELECT surah, number, text, narration, page
+FROM ayah
+WHERE narration = :narration AND (plain LIKE ('%' || :query || '%') OR bare LIKE ('%' || :query || '%'))
+ORDER BY surah, number
+LIMIT :limit;
+
+searchSkeleton:
+SELECT surah, number, text, narration, page
+FROM ayah
+WHERE narration = :narration AND skeleton LIKE ('%' || :query || '%')
+ORDER BY surah, number
+LIMIT :limit;
+
+countSkeleton:
+SELECT count(*) FROM ayah WHERE narration = :narration AND skeleton LIKE ('%' || :query || '%');
+
+countSearch:
+SELECT count(*) FROM ayah
+WHERE narration = :narration AND (plain LIKE ('%' || :query || '%') OR bare LIKE ('%' || :query || '%'));
 
 ayahsBySurah:
 SELECT surah, number, text, narration, page
@@ -87,3 +123,12 @@ INSERT INTO glyph(page, surah, ayah, minX, maxX, minY, maxY) VALUES (?, ?, ?, ?,
 
 glyphsByPage:
 SELECT page, surah, ayah, minX, maxX, minY, maxY FROM glyph WHERE page = ?;
+
+countHafsMap:
+SELECT count(*) FROM hafs_map;
+
+insertHafsMap:
+INSERT OR REPLACE INTO hafs_map(surah, ayah, hafsFrom, hafsTo) VALUES (?, ?, ?, ?);
+
+hafsRange:
+SELECT hafsFrom, hafsTo FROM hafs_map WHERE surah = ? AND ayah = ?;
