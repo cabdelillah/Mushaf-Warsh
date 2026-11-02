@@ -58,6 +58,28 @@ class NightTone(paper: Int, ink: Int, saturation: Float, weight: Float = 1f) {
         m[18] = 1f
     }
 
+    /** Every 16-bit colour (RGB 565) at night, worked out once: a page then darkens by table lookup. */
+    private val table565: IntArray by lazy {
+        IntArray(65536) { c ->
+            val r = c shr 11 and 0x1F
+            val g = c shr 5 and 0x3F
+            val b = c and 0x1F
+            apply(0xFF000000.toInt() or ((r shl 3 or (r shr 2)) shl 16) or ((g shl 2 or (g shr 4)) shl 8) or (b shl 3 or (b shr 2)))
+        }
+    }
+
+    /**
+     * Turn page pixels (ARGB) that came from a 16-bit (RGB 565) image to night in place — by table,
+     * far quicker than [darken] on a phone (Android decodes pages as RGB 565).
+     */
+    fun darken565(pixels: IntArray) {
+        val t = table565
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            pixels[i] = t[(c shr 19 and 0x1F) shl 11 or ((c shr 10 and 0x3F) shl 5) or (c shr 3 and 0x1F)]
+        }
+    }
+
     /** Turn page pixels (ARGB, 0xAARRGGBB) to night in place. */
     fun darken(pixels: IntArray) {
         // Pages are mostly paper and a few inks: remember colours already worked out.

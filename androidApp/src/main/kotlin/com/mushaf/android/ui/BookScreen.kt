@@ -1,6 +1,19 @@
 package com.mushaf.android.ui
 
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import android.app.Activity
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.FilledIconButton
 import com.mushaf.android.data.PanelSide
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -436,6 +449,8 @@ fun BookScreen(
                     // Controls float over the page, so showing them never resizes it.
                     AnimatedVisibility(chrome, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
                         TopAppBar(
+                            // Clear of the status bar, a camera cutout and rounded corners — also while bars are hidden.
+                            windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                             title = { Text(pageLabel, style = MaterialTheme.typography.titleMedium) },
                             navigationIcon = {
                                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
@@ -510,6 +525,26 @@ private data class Spot(
     val sidePanel: Boolean,
 )
 
+/** A small rounded-square control (the player's stop and settings). */
+@Composable
+internal fun SquareButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    background: Color = Palette.tint,
+    tint: Color = Palette.accent,
+) {
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(background)
+            .clickable(onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label; role = Role.Button },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp)) }
+}
+
 /** Playback controls along the bottom while reciting; tap it for the recitation settings. */
 @Composable
 private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused: Boolean, onOpen: () -> Unit) {
@@ -524,14 +559,16 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
     ) {
         Row(
-            Modifier.navigationBarsPadding().padding(horizontal = 8.dp, vertical = 2.dp),
+            Modifier.navigationBarsPadding().padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.width(4.dp))
             ReciterAvatar(recitation.reciter, 36.dp)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("سورة $surahName · الآية ${numeral(now.ayah)}", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "سورة $surahName · ${numeral(now.ayah)}", style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
                     if (repeatEach > 1) {
                         Spacer(Modifier.width(8.dp))
                         Text(
@@ -543,17 +580,34 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
                         )
                     }
                 }
-                Text(recitation.reciter.nameArabic, style = MaterialTheme.typography.bodySmall, color = Palette.muted)
+                Text(
+                    recitation.reciter.nameArabic, style = MaterialTheme.typography.bodySmall, color = Palette.muted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
+            // Two groups: playback (play/pause in a solid circle), then settings and stop as squares.
             Ltr {
-                Row {
-                    IconButton(onClick = recitation::previous) { Icon(Icons.Filled.SkipPrevious, "الآية السابقة") }
-                    IconButton(onClick = recitation::togglePause) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SquareButton(Icons.Filled.Close, "إيقاف التلاوة", onClick = recitation::stop)
+                    Spacer(Modifier.width(6.dp))
+                    SquareButton(Icons.Filled.Tune, "إعدادات التلاوة", onClick = onOpen)
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(onClick = recitation::previous, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Filled.SkipPrevious, "الآية السابقة", tint = Palette.ink)
+                    }
+                    FilledIconButton(
+                        onClick = recitation::togglePause,
+                        modifier = Modifier.size(42.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Palette.accent,
+                            contentColor = if (Palette.isDark) Color(0xFF0F2A20) else Color.White,
+                        ),
+                    ) {
                         Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (paused) "استمرار" else "إيقاف مؤقت")
                     }
-                    IconButton(onClick = recitation::next) { Icon(Icons.Filled.SkipNext, "الآية التالية") }
-                    IconButton(onClick = onOpen) { Icon(Icons.Filled.Tune, "إعدادات التلاوة") }
-                    IconButton(onClick = recitation::stop) { Icon(Icons.Filled.Close, "إيقاف التلاوة") }
+                    IconButton(onClick = recitation::next, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Filled.SkipNext, "الآية التالية", tint = Palette.ink)
+                    }
                 }
             }
         }
@@ -587,7 +641,7 @@ private fun SidePanel(
 ) {
     Surface(modifier, tonalElevation = 2.dp) {
         Rtl {
-            Column(Modifier.statusBarsPadding()) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "إغلاق") }

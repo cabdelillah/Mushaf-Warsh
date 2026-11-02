@@ -1,5 +1,10 @@
 package com.mushaf.android.ui
 
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.activity.compose.BackHandler
 import com.mushaf.android.data.ReadingPosition
 import androidx.compose.ui.Alignment
@@ -98,6 +103,8 @@ fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? 
 @Composable
 internal fun Bar(title: String, onBack: (() -> Unit)? = null) {
     TopAppBar(
+        // Clear of the status bar, a camera cutout and rounded corners — also while bars are hidden.
+        windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         title = { Text(title) },
         navigationIcon = {
             if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
@@ -312,7 +319,9 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
                 IconButton(onClick = recitation::togglePause) {
                     Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (paused) "استمرار" else "إيقاف مؤقت", tint = Gold)
                 }
-                IconButton(onClick = recitation::stop) { Icon(Icons.Filled.Close, "إيقاف التلاوة", tint = Color.White) }
+                Spacer(Modifier.width(4.dp))
+                SquareButton(Icons.Filled.Close, "إيقاف التلاوة", onClick = recitation::stop,
+                    background = Color.White.copy(alpha = 0.14f), tint = Color.White)
             } else {
                 Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = Gold)
                 Spacer(Modifier.width(12.dp))

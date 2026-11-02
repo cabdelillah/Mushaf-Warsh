@@ -65,6 +65,12 @@ CREATE TABLE hafs_map (
 countAyahs:
 SELECT count(*) FROM ayah;
 
+clearAyahs:
+DELETE FROM ayah;
+
+clearSurahs:
+DELETE FROM surah;
+
 pageCount:
 SELECT coalesce(max(page), 0) FROM ayah;
 

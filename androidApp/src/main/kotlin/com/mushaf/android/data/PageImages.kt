@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.app.ActivityManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
@@ -39,11 +41,35 @@ object PageImages {
     const val PAGE_COUNT = 604
     private const val PRINTED_HEIGHT = 1929        // a decoded page, in pixels = glyph units
 
-    private val images = LruCache<Int, Bitmap>(10)
-    private val laid = LruCache<String, LaidPage>(8)
-    private val nights = LruCache<String, LaidPage>(8)
+    // Sized for the phone in configure(): fewer pages kept on a phone with little memory.
+    private var images = LruCache<Int, Bitmap>(10)
+    private var laid = LruCache<String, LaidPage>(8)
+    private var nights = LruCache<String, LaidPage>(8)
     private val inFlight = HashSet<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    // Laying a page out and making its night copy are heavy: one at a time, in the order asked —
+    // the page on screen first — so an older phone isn't swamped by the pages around it.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val worker = Dispatchers.Default.limitedParallelism(1)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val reader = Dispatchers.IO.limitedParallelism(2)
+
+    /** How far ahead and behind pages are prepared: less on a phone with little memory. */
+    private var ahead = 5
+    private var behind = 2
+
+    /** Size the caches and look-ahead for this phone (at start-up). */
+    fun configure(context: Context) {
+        val am = context.getSystemService(ActivityManager::class.java)
+        if (am.isLowRamDevice || am.memoryClass < 256) {
+            images = LruCache(5)
+            laid = LruCache(4)
+            nights = LruCache(4)
+            ahead = 2
+            behind = 1
+        }
+    }
 
     /** Each page's glyph boxes; set by the app at start-up. */
     var glyphs: (Int) -> List<GlyphBox> = { emptyList() }
@@ -96,7 +122,7 @@ object PageImages {
             val app = context.applicationContext
             scope.launch {
                 val started = SystemClock.elapsedRealtime()
-                val loaded = withContext(Dispatchers.IO) { runCatching { load(app, page) }.getOrNull() }
+                val loaded = withContext(reader) { runCatching { load(app, page) }.getOrNull() }
                 Log.d("MushafStart", "page $page decoded in ${SystemClock.elapsedRealtime() - started} ms")
                 inFlight.remove("$page")
                 if (loaded != null) {
@@ -118,7 +144,7 @@ object PageImages {
         if (!inFlight.add("night $key")) return
         scope.launch {
             val started = SystemClock.elapsedRealtime()
-            val image = withContext(Dispatchers.Default) {
+            val image = withContext(worker) {
                 runCatching { tone.render(day.image.asAndroidBitmap()).asImageBitmap() }.getOrNull()
             }
             Log.d("MushafStart", "page $page night copy in ${SystemClock.elapsedRealtime() - started} ms")
@@ -136,7 +162,7 @@ object PageImages {
         if (!inFlight.add(key)) return
         scope.launch {
             val started = SystemClock.elapsedRealtime()
-            val result = withContext(Dispatchers.Default) {
+            val result = withContext(worker) {
                 runCatching { layOut(image, glyphs(page), height) }.getOrElse { LaidPage.plain(image) }
             }
             Log.d("MushafStart", "page $page laid out in ${SystemClock.elapsedRealtime() - started} ms")
@@ -149,7 +175,11 @@ object PageImages {
 
     /** Warm the pages a turn in either direction will reveal. */
     fun prefetch(context: Context, around: Int, night: Boolean = this.night) {
-        for (p in around - 2..around + 5) want(context, p, height, night)
+        // Nearest first: the page itself, then the next, the one before, and so on outwards.
+        val order = listOf(around) + (1..maxOf(ahead, behind)).flatMap { d ->
+            listOfNotNull((around + d).takeIf { d <= ahead }, (around - d).takeIf { d <= behind })
+        }
+        for (p in order) want(context, p, height, night)
     }
 
     /**

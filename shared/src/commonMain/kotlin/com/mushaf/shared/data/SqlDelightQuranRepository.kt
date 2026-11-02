@@ -11,17 +11,11 @@ import com.mushaf.shared.domain.Narration
 import com.mushaf.shared.domain.Surah
 
 /**
- * SQLDelight-backed [QuranRepository]. On first use it seeds the DB from the bundled Warsh files
- * when present ([seedAyat] / [seedSurahs] / [seedMutun] / [seedGlyphs]), otherwise from [QuranSeed].
+ * SQLDelight-backed [QuranRepository], filled from the bundled files ([seeds]) as needed.
  */
 class SqlDelightQuranRepository(
     driverFactory: DatabaseDriverFactory,
-    private val seedAyat: String? = null,
-    private val seedSurahs: String? = null,
-    private val seedMutun: String? = null,
-    private val seedGlyphs: String? = null,
-    private val seedHafsMap: String? = null,
-    private val seedDivisions: String? = null,
+    private val seeds: SeedFiles? = null,
 ) : QuranRepository {
 
     private val db = QuranDb(driverFactory.createDriver())
@@ -32,12 +26,16 @@ class SqlDelightQuranRepository(
     }
 
     private fun seedIfEmpty() {
-        if (queries.countAyahs().executeAsOne() == 0L) {
-            val ayahs = seedAyat?.let { TanzilParser.parse(it) }?.takeIf { it.isNotEmpty() }
-                ?: QuranSeed.ayahs
-            val surahs = seedSurahs?.let { SurahParser.parse(it) }?.takeIf { it.isNotEmpty() }
-                ?: QuranSeed.surahs
+        // Each table is filled from its bundled file only when it's empty — or, for the text, short of
+        // the whole muṣḥaf (a first launch cut off, or an older build's sample) — so a launch reads
+        // nothing it doesn't need, and a half-filled database mends itself.
+        val ayahCount = queries.countAyahs().executeAsOne()
+        val ayahs = if (ayahCount < WARSH_AYAHS) seeds?.read(SeedFiles.AYAT)?.let { TanzilParser.parse(it) }.orEmpty() else emptyList()
+        val surahs = if (ayahs.isNotEmpty()) seeds?.read(SeedFiles.SURAHS)?.let { SurahParser.parse(it) }.orEmpty() else emptyList()
+        if (ayahs.isNotEmpty() && surahs.isNotEmpty()) {
             db.transaction {
+                queries.clearAyahs()
+                queries.clearSurahs()
                 surahs.forEach { s ->
                     queries.insertSurah(s.number.toLong(), s.nameArabic, s.nameTransliteration, s.ayahCount.toLong())
                 }
@@ -51,7 +49,7 @@ class SqlDelightQuranRepository(
         }
 
         if (queries.countMatn().executeAsOne() == 0L) {
-            seedMutun?.let { MutunParser.parse(it) }?.takeIf { it.isNotEmpty() }?.let { abyat ->
+            seeds?.read(SeedFiles.MUTUN)?.let { MutunParser.parse(it) }?.takeIf { it.isNotEmpty() }?.let { abyat ->
                 db.transaction {
                     abyat.forEach { b -> queries.insertBayt(b.category.toLong(), b.number.toLong(), b.first, b.second) }
                 }
@@ -59,7 +57,7 @@ class SqlDelightQuranRepository(
         }
 
         if (queries.countDivisions().executeAsOne() == 0L) {
-            seedDivisions?.let { DivisionIndex.parse(it) }?.takeIf { it.isNotEmpty() }?.let { divisions ->
+            seeds?.read(SeedFiles.DIVISIONS)?.let { DivisionIndex.parse(it) }?.takeIf { it.isNotEmpty() }?.let { divisions ->
                 db.transaction {
                     divisions.forEach { d ->
                         queries.insertDivision(d.number.toLong(), d.surah.toLong(), d.ayah.toLong(), d.offset.toLong(), d.page.toLong())
@@ -69,7 +67,7 @@ class SqlDelightQuranRepository(
         }
 
         if (queries.countHafsMap().executeAsOne() == 0L) {
-            seedHafsMap?.let { tsv ->
+            seeds?.read(SeedFiles.HAFS_MAP)?.let { tsv ->
                 db.transaction {
                     tsv.lineSequence().forEach { line ->
                         val f = line.split('\t').mapNotNull { it.trim().toLongOrNull() }
@@ -80,7 +78,7 @@ class SqlDelightQuranRepository(
         }
 
         if (queries.countGlyphs().executeAsOne() == 0L) {
-            seedGlyphs?.let { GlyphParser.parse(it) }?.takeIf { it.isNotEmpty() }?.let { boxes ->
+            seeds?.read(SeedFiles.GLYPHS)?.let { GlyphParser.parse(it) }?.takeIf { it.isNotEmpty() }?.let { boxes ->
                 db.transaction {
                     boxes.forEach { g ->
                         queries.insertGlyph(
@@ -92,6 +90,11 @@ class SqlDelightQuranRepository(
             }
         }
     }
+
+    /** Whether every table is filled: the whole Warsh text, its pages' glyphs, the eighths and the Ḥafṣ map. */
+    fun isComplete(): Boolean =
+        queries.countAyahs().executeAsOne() >= WARSH_AYAHS && queries.countGlyphs().executeAsOne() > 0 &&
+            queries.countDivisions().executeAsOne() > 0 && queries.countHafsMap().executeAsOne() > 0
 
     /**
      * Āyāt whose text contains [query] (compared as [ArabicText.plain]), in muṣḥaf order — at most
@@ -153,4 +156,8 @@ class SqlDelightQuranRepository(
         queries.glyphsByPage(page.toLong()) { pg, surah, ayah, minX, maxX, minY, maxY ->
             GlyphBox(pg.toInt(), surah.toInt(), ayah.toInt(), minX.toInt(), maxX.toInt(), minY.toInt(), maxY.toInt())
         }.executeAsList()
+
+    private companion object {
+        const val WARSH_AYAHS = 6214L
+    }
 }

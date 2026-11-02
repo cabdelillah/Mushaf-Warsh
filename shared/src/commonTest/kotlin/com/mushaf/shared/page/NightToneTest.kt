@@ -28,3 +28,15 @@ class NightToneTest {
         assertTrue(pixels[0] == NightTone.Bold.apply(0xFFFFFFFF.toInt()) && pixels[0] == pixels[2])
     }
 }
+
+class NightTone565Test {
+    @Test
+    fun theTableAgreesWithTheExactColours() {
+        // Colours a 16-bit image can hold, as Android expands them (5/6 bits, top bits repeated):
+        // white, black, a green (g 48 → 0xC3), a pink (r 31, g 6, b 16 → FF 18 84).
+        val colours = intArrayOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFF00C300.toInt(), 0xFFFF1884.toInt())
+        val viaTable = colours.copyOf().also(NightTone.Bold::darken565)
+        val exact = colours.map(NightTone.Bold::apply)
+        assertTrue(viaTable.toList() == exact, "table $viaTable vs exact $exact")
+    }
+}

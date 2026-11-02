@@ -31,8 +31,8 @@ fun layOut(src: Bitmap, boxes: List<GlyphBox>, height: Int): LaidPage {
     return LaidPage(result.pixels.toBitmap(w, target).asImageBitmap(), target / pixelsPerUnit, result.shifts)
 }
 
-/** A night copy of a page image in this tone. */
-fun NightTone.render(src: Bitmap): Bitmap = src.pixels().also(::darken).toBitmap(src.width, src.height)
+/** A night copy of a page image in this tone (pages are 16-bit here: darkened by table). */
+fun NightTone.render(src: Bitmap): Bitmap = src.pixels().also(::darken565).toBitmap(src.width, src.height)
 
 private fun Bitmap.pixels(): IntArray = IntArray(width * height).also { getPixels(it, 0, width, 0, 0, width, height) }
 

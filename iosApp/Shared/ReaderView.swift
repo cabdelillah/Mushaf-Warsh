@@ -1132,7 +1132,9 @@ struct ContinueCard: View {
                     .buttonStyle(.borderless)
                     .help(player.isPaused ? "استمرار" : "إيقاف مؤقت")
                     Button { player.stop() } label: {
-                        Image(systemName: "xmark").font(.title3.weight(.semibold)).foregroundStyle(.white)
+                        Image(systemName: "xmark").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.borderless)
                     .help("إيقاف التلاوة")

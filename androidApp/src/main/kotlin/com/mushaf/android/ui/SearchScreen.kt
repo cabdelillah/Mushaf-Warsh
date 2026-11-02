@@ -1,5 +1,10 @@
 package com.mushaf.android.ui
 
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,6 +80,8 @@ fun SearchScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) {
     Rtl {
         Scaffold(topBar = {
             TopAppBar(
+                // Clear of the status bar, a camera cutout and rounded corners — also while bars are hidden.
+                windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") } },
                 title = {
                     TextField(

@@ -3,6 +3,7 @@ package com.mushaf.shared
 import com.mushaf.shared.data.BookmarkRepository
 import com.mushaf.shared.data.DatabaseDriverFactory
 import com.mushaf.shared.data.DivisionIndex
+import com.mushaf.shared.data.SeedFiles
 import com.mushaf.shared.data.RecitationPlanner
 import com.mushaf.shared.data.Reciters
 import com.mushaf.shared.data.SqlDelightQuranRepository
@@ -23,33 +24,52 @@ import com.mushaf.shared.domain.Reciter
 import com.mushaf.shared.domain.Surah
 
 /**
- * Single entry point for the native UIs. Pass the bundled seed files (read via platform
- * [com.mushaf.shared.data.ResourceReader]) to populate the DB on first run.
- *   - Android: `MushafSdk(DatabaseDriverFactory(ctx), ayat, surahs, mutun, glyphs, hafsMap, muyassar, divisions)`
+ * Single entry point for the native UIs. Give it the bundled seed files ([SeedFiles], read via the
+ * platform [com.mushaf.shared.data.ResourceReader]); it fills the database from them as needed.
+ *   - Android: `MushafSdk(DatabaseDriverFactory(ctx)) { name -> reader.readText(name) }`
  *   - Swift:   `MushafSdk(driverFactory:ayatText:surahsText:mutunText:glyphsText:hafsMapText:muyassarText:divisionsText:)`
  */
 class MushafSdk(
     driverFactory: DatabaseDriverFactory,
-    ayatText: String?,
-    surahsText: String?,
-    mutunText: String?,
-    glyphsText: String?,
-    hafsMapText: String?,
-    muyassarText: String?,
-    divisionsText: String?,
+    seeds: SeedFiles?,
 ) {
-    // Explicit no-seed constructor so Swift/Kotlin get `MushafSdk(driverFactory:)`.
-    constructor(driverFactory: DatabaseDriverFactory) : this(driverFactory, null, null, null, null, null, null, null)
+    /** With the seed files' texts read up front (Swift: `MushafSdk(driverFactory:ayatText:…)`). */
+    constructor(
+        driverFactory: DatabaseDriverFactory,
+        ayatText: String?,
+        surahsText: String?,
+        mutunText: String?,
+        glyphsText: String?,
+        hafsMapText: String?,
+        muyassarText: String?,
+        divisionsText: String?,
+    ) : this(driverFactory, SeedFiles { name ->
+        when (name) {
+            SeedFiles.AYAT -> ayatText
+            SeedFiles.SURAHS -> surahsText
+            SeedFiles.MUTUN -> mutunText
+            SeedFiles.GLYPHS -> glyphsText
+            SeedFiles.HAFS_MAP -> hafsMapText
+            SeedFiles.MUYASSAR -> muyassarText
+            SeedFiles.DIVISIONS -> divisionsText
+            else -> null
+        }
+    })
 
-    private val repository =
-        SqlDelightQuranRepository(driverFactory, ayatText, surahsText, mutunText, glyphsText, hafsMapText, divisionsText)
+    // Explicit no-seed constructor so Swift/Kotlin get `MushafSdk(driverFactory:)`.
+    constructor(driverFactory: DatabaseDriverFactory) : this(driverFactory, null as SeedFiles?)
+
+    private val repository = SqlDelightQuranRepository(driverFactory, seeds)
     private val divisionIndex by lazy { DivisionIndex(repository.divisions()) }
     private val tafsirRepository = TafsirRepository(driverFactory).also { tafsirs ->
         // al-Muyassar comes with the app: store it the first time.
-        if (muyassarText != null && !tafsirs.has(Tafsirs.MUYASSAR)) {
-            tafsirs.import(Tafsirs.MUYASSAR, TafsirJson.parseTsv(muyassarText))
+        if (!tafsirs.has(Tafsirs.MUYASSAR)) {
+            seeds?.read(SeedFiles.MUYASSAR)?.let { tafsirs.import(Tafsirs.MUYASSAR, TafsirJson.parseTsv(it)) }
         }
     }
+
+    /** Whether the content is all in place (the muṣḥaf text, glyphs, eighths, Ḥafṣ map). */
+    fun isComplete(): Boolean = repository.isComplete()
 
     private val bookmarkRepository = BookmarkRepository(driverFactory)
     private val recitationPlanner = RecitationPlanner(repository)

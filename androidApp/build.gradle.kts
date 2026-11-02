@@ -32,8 +32,15 @@ android {
     }
 
     buildTypes {
+        // The build to use and share: optimised (R8) and not debuggable — Compose runs several times
+        // faster than in a debug build, which matters most on older phones.
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // DEV-ONLY: signed with this machine's debug key, so it installs over a debug build and
+            // testers can sideload it. A store release needs its own upload key.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 }

@@ -3,6 +3,20 @@ package com.mushaf.android
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import com.mushaf.android.ui.Palette
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,13 +37,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as MushafApplication
-        app.recitation.connect()
 
         val debug = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         // Open the book where the reader left off — at al-Fātiḥa the first time; back leads to the index.
         val launch = (if (debug) debugLaunch(intent) else null) ?: Screen.Book(ReadingPosition.page(this))
         val flip = if (debug) intent.pair("flip")?.let { (d, p) -> DebugFlip(d.toInt(), p.toFloat()) } else null
-        if (debug) intent.pair("play")?.let { (s, a) -> app.recitation.play(s.toInt(), a.toInt()) }
+        val debugPlay = if (debug) intent.pair("play") else null
 
         setContent {
             val mode by Appearance.mode.collectAsState()
@@ -38,7 +51,17 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            MushafTheme(dark) { MushafApp(app.sdk, app.recitation, launch, flip) }
+            // The database opens in the background (and fills itself on a first launch): until then,
+            // a quiet "preparing" screen.
+            val ready by app.ready.collectAsState()
+            LaunchedEffect(ready) {
+                if (!ready) return@LaunchedEffect
+                app.recitation.connect()
+                debugPlay?.let { (s, a) -> app.recitation.play(s.toInt(), a.toInt()) }
+            }
+            MushafTheme(dark) {
+                if (ready) MushafApp(app.sdk, app.recitation, launch, flip) else Preparing()
+            }
         }
     }
 
@@ -58,4 +81,15 @@ class MainActivity : ComponentActivity() {
 
     private fun Intent.pair(name: String): Pair<String, String>? =
         getStringExtra(name)?.split(":")?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+}
+
+/** Shown while the database opens — on a first launch, while the muṣḥaf is set up. */
+@Composable
+private fun Preparing() {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            CircularProgressIndicator(color = Palette.accent)
+            Text("جارٍ التحضير…", color = Palette.muted, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
 }

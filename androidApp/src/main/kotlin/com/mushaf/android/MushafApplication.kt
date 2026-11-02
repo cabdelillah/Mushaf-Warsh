@@ -2,6 +2,8 @@ package com.mushaf.android
 
 import android.app.Application
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import com.mushaf.android.audio.RecitationController
 import android.os.SystemClock
 import android.util.Log
@@ -10,39 +12,42 @@ import com.mushaf.android.data.PageImages
 import com.mushaf.android.data.ReadingPosition
 import com.mushaf.android.data.ThemeMode
 import com.mushaf.shared.MushafSdk
-import com.mushaf.shared.data.DATABASE_NAME
 import com.mushaf.shared.data.DatabaseDriverFactory
 import com.mushaf.shared.data.ResourceReader
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
-/** Holds the shared core and the recitation controller for the whole app (survives rotation). */
+/**
+ * Holds the shared core and the recitation controller for the whole app (survives rotation). The
+ * database is opened — and on a first launch filled from the bundled files — off the main thread,
+ * so start-up never stalls; [ready] turns true once it's done.
+ */
 class MushafApplication : Application() {
     lateinit var sdk: MushafSdk
         private set
     lateinit var recitation: RecitationController
         private set
 
+    private val _ready = MutableStateFlow(false)
+    val ready: StateFlow<Boolean> = _ready
+
     override fun onCreate() {
         super.onCreate()
-        val started = SystemClock.elapsedRealtime()
-        // The bundled text only seeds the database on first launch; after that, don't read it.
-        val seeded = getDatabasePath(DATABASE_NAME).exists()
-        sdk = if (seeded) {
-            MushafSdk(DatabaseDriverFactory(this))
-        } else {
-            val reader = ResourceReader(this)
-            MushafSdk(
-                DatabaseDriverFactory(this),
-                reader.readText("quran-warsh.txt"),
-                reader.readText("quran-surahs.txt"),
-                reader.readText("mutun.tsv"),
-                reader.readText("glyphs.tsv"),
-                reader.readText("warsh-hafs.tsv"),
-                reader.readText("tafsir-muyassar.tsv"),
-                reader.readText("divisions.tsv"),
-            )
-        }
-        Log.d("MushafStart", "database ready in ${SystemClock.elapsedRealtime() - started} ms (seeded before: $seeded)")
         Appearance.load(this)
+        PageImages.configure(this)
+        Thread({
+            val started = SystemClock.elapsedRealtime()
+            val reader = ResourceReader(this)
+            // Each bundled file is read only if its table is empty or incomplete (a first launch, or
+            // one cut off before it finished).
+            val core = MushafSdk(DatabaseDriverFactory(this)) { name -> reader.readText(name) }
+            Log.d("MushafStart", "database ready in ${SystemClock.elapsedRealtime() - started} ms (complete: ${core.isComplete()})")
+            Handler(Looper.getMainLooper()).post { start(core) }
+        }, "mushaf-database").start()
+    }
+
+    private fun start(core: MushafSdk) {
+        sdk = core
         PageImages.glyphs = sdk::glyphsForPage
         // Start on the page while the window opens — in the look it will open in.
         val night = when (Appearance.mode.value) {
@@ -53,5 +58,6 @@ class MushafApplication : Application() {
         PageImages.warm(this, ReadingPosition.page(this), night)
         PageImages.countSaved(this)
         recitation = RecitationController(this, sdk)
+        _ready.value = true
     }
 }
