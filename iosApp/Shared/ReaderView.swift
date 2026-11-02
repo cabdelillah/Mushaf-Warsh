@@ -261,6 +261,7 @@ struct BookView: View {
     @State private var bookmarkVersion = 0    // bumped on toggle so the ribbon redraws
     @State private var showPlayer = false     // the recitation panel
     @State private var chrome = true          // iPhone/iPad: bars shown (hidden while reading)
+    @State private var following = false      // the reader is on the page being recited
     @State private var containerSize = CGSize(width: 800, height: 600)
     #if os(macOS)
     @State private var scrollMonitor: Any?
@@ -375,10 +376,10 @@ struct BookView: View {
         // spread shows the right-hand page alone otherwise).
         .onChange(of: selected) { _, _ in keepSelectedPageInView() }
         .onChange(of: containerSize) { _, _ in keepSelectedPageInView() }
-        .onChange(of: player.playing) { _, now in
-            followRecitation(now)
+        .onChange(of: player.playing) { old, now in
+            followRecitation(from: old, to: now)
             // …and while reciting, to the āyah being recited.
-            if showsSidePanel, let now, now.ref.surah != selected?.surah || now.ref.ayah != selected?.ayah {
+            if following, showsSidePanel, let now, now.ref.surah != selected?.surah || now.ref.ayah != selected?.ayah {
                 selected = AyahRef(surah: now.ref.surah, ayah: now.ref.ayah, page: Int32(now.page))
             }
         }
@@ -538,13 +539,22 @@ struct BookView: View {
 
     /// Keep the recited āyah in view: turn the page (with the curl) when the recitation moves on,
     /// or jump there if it is further away.
-    private func followRecitation(_ now: RecitationPlayer.Playing?) {
-        guard let p = now?.page, !animating, turnDir == 0 else { return }
-        let visible = spread ? (p == current || p == current + 1) : p == current
-        guard !visible else { return }
+    /// Keep the recited āyah in view — turn the page when recitation moves on, or jump if further —
+    /// but only while the reader is with it: the page it was reciting was on screen. Opening the
+    /// book elsewhere while it plays leaves the reader there.
+    private func followRecitation(from old: RecitationPlayer.Playing?, to now: RecitationPlayer.Playing?) {
+        guard let p = now?.page else { following = false; return }
+        if let before = old?.page, before != p {
+            following = onScreen(before) || onScreen(p)
+        } else if old == nil {
+            following = onScreen(p)
+        }
+        guard following, !onScreen(p), !animating, turnDir == 0 else { return }
         let nextUnit = spread ? (p == current + 2 || p == current + 3) : p == current + 1
         if nextUnit { turn(1) } else { page = p }
     }
+
+    private func onScreen(_ p: Int) -> Bool { spread ? (p == current || p == current + 1) : p == current }
 
     // MARK: Rendering
 
@@ -1120,6 +1130,12 @@ struct ContinueCard: View {
                         Image(systemName: player.isPaused ? "play.fill" : "pause.fill").font(.title3).foregroundStyle(Color.mushafGold)
                     }
                     .buttonStyle(.borderless)
+                    .help(player.isPaused ? "استمرار" : "إيقاف مؤقت")
+                    Button { player.stop() } label: {
+                        Image(systemName: "xmark").font(.title3.weight(.semibold)).foregroundStyle(.white)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("إيقاف التلاوة")
                 } else {
                     Image(systemName: "book.fill").foregroundStyle(Color.mushafGold)
                     VStack(alignment: .leading, spacing: 2) {

@@ -5,6 +5,7 @@ import com.mushaf.android.data.ReadingPosition
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
@@ -311,6 +312,7 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
                 IconButton(onClick = recitation::togglePause) {
                     Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (paused) "استمرار" else "إيقاف مؤقت", tint = Gold)
                 }
+                IconButton(onClick = recitation::stop) { Icon(Icons.Filled.Close, "إيقاف التلاوة", tint = Color.White) }
             } else {
                 Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = Gold)
                 Spacer(Modifier.width(12.dp))

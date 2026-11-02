@@ -258,12 +258,19 @@ fun BookScreen(
     val followNow by rememberUpdatedState(::follow)
     val releaseNow by rememberUpdatedState(::release)
 
-    // Keep the recited āyah in view: turn the page when recitation moves on, or jump if further.
+    // Keep the recited āyah in view — turn the page when recitation moves on, or jump if further —
+    // but only while the reader is with it: the page it was reciting was on screen. Opening the
+    // book elsewhere while it plays leaves the reader there.
+    fun onScreen(p: Int) = if (spread) p == current || p == current + 1 else p == current
+    var recitedPage by remember { mutableStateOf<Int?>(null) }
+    var following by remember { mutableStateOf(false) }
     LaunchedEffect(playing?.page) {
-        val p = playing?.page ?: return@LaunchedEffect
-        if (animating || turnDir != 0) return@LaunchedEffect
-        val visible = if (spread) p == current || p == current + 1 else p == current
-        if (visible) return@LaunchedEffect
+        val p = playing?.page
+        val before = recitedPage
+        recitedPage = p
+        if (p == null) { following = false; return@LaunchedEffect }
+        following = if (before == null) onScreen(p) else onScreen(before) || onScreen(p)
+        if (!following || onScreen(p) || animating || turnDir != 0) return@LaunchedEffect
         val nextUnit = if (spread) p == current + 2 || p == current + 3 else p == current + 1
         if (nextUnit) turn(1) else page = p
     }
@@ -276,7 +283,7 @@ fun BookScreen(
     // With the side panel open while reciting, it follows the āyah being recited.
     LaunchedEffect(playing?.surah, playing?.ayah) {
         val now = playing ?: return@LaunchedEffect
-        if (roomForPanel && selected != null && (selected?.surah != now.surah || selected?.ayah != now.ayah)) {
+        if (following && roomForPanel && selected != null && (selected?.surah != now.surah || selected?.ayah != now.ayah)) {
             selected = AyahRef(now.surah, now.ayah, now.page)
         }
     }
@@ -546,6 +553,7 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
                     }
                     IconButton(onClick = recitation::next) { Icon(Icons.Filled.SkipNext, "الآية التالية") }
                     IconButton(onClick = onOpen) { Icon(Icons.Filled.Tune, "إعدادات التلاوة") }
+                    IconButton(onClick = recitation::stop) { Icon(Icons.Filled.Close, "إيقاف التلاوة") }
                 }
             }
         }
