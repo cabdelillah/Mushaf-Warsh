@@ -1,6 +1,7 @@
 package com.mushaf.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -24,7 +27,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -73,9 +80,10 @@ fun rememberCurrentEighth(sdk: MushafSdk): Int? {
 }
 
 /**
- * «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card — its opening words, sūrah and page —
- * with a strip of its 8 eighths to open the book at any of them. The ḥizb being read stands out,
- * its strip filled up to the eighth the reader is in.
+ * «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card listing its 8 eighths like the contents
+ * of a printed muṣḥaf — each with the words it begins with and its page, the quarters marked as the
+ * margin marks them (◔ ◑ ◕). Tap a row to open the book there. The ḥizb being read has a gold
+ * border, and the eighth the reader is in is lit.
  */
 fun LazyListScope.ahzabItems(data: DivisionsData, current: Int?, open: (Screen) -> Unit) {
     for (juz in 1..30) {
@@ -83,18 +91,18 @@ fun LazyListScope.ahzabItems(data: DivisionsData, current: Int?, open: (Screen) 
         for (hizb in juz * 2 - 1..juz * 2) {
             item(key = "hizb-$hizb") {
                 val first = (hizb - 1) * 8
-                DivisionCard(data, DivisionNames.hizb(hizb), first until first + 8, current, open)
+                DivisionCard(data, DivisionNames.hizb(hizb), (first until first + 8).toList(), current, open)
             }
         }
     }
 }
 
-/** «الأجزاء»: the 30 ajzāʾ as cards, each with a strip of its 16 eighths — its two aḥzāb side by side. */
+/** «الأجزاء»: the 30 ajzāʾ as cards listing their 8 quarters — the two aḥzāb named where they begin. */
 fun LazyListScope.ajzaItems(data: DivisionsData, current: Int?, open: (Screen) -> Unit) {
     for (juz in 1..30) {
         item(key = "juz-$juz") {
             val first = (juz - 1) * 16
-            DivisionCard(data, DivisionNames.juz(juz), first until first + 16, current, open)
+            DivisionCard(data, DivisionNames.juz(juz), (first until first + 16 step 2).toList(), current, open, nameAhzab = true)
         }
     }
 }
@@ -124,84 +132,99 @@ private fun JuzHeading(juz: Int) {
 }
 
 /**
- * A ḥizb or a juzʾ: its name, sūrah and page, and opening words — tap to open the book there — over a
- * strip of its [eighths], one cell each, to open the book at any of them. Quarters (and the half)
- * are the darker cells; the cells already read in the ḥizb being read are filled, its current one gold.
+ * A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number). The row
+ * the reader is in — the last one at or before [current] — is lit; with [nameAhzab], rows where a
+ * ḥizb begins say which.
  */
 @Composable
-private fun DivisionCard(data: DivisionsData, title: String, eighths: IntRange, current: Int?, open: (Screen) -> Unit) {
-    val warsh = rememberWarshFont()
-    val start = data.all[eighths.first]
-    val here = current != null && current in eighths
+private fun DivisionCard(
+    data: DivisionsData,
+    title: String,
+    rows: List<Int>,
+    current: Int?,
+    open: (Screen) -> Unit,
+    nameAhzab: Boolean = false,
+) {
+    val start = data.all[rows.first()]
+    val here = current != null && current in rows.first()..rows.last() + (if (nameAhzab) 1 else 0)
+    val lit = if (here) rows.last { it <= current!! } else null
     val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(shape)
-            .background(if (here) Gold.copy(alpha = 0.12f) else Palette.tint.copy(alpha = 0.35f))
+            .background(if (here) Gold.copy(alpha = 0.10f) else Palette.tint.copy(alpha = 0.35f))
             .border(if (here) 1.5.dp else 0.5.dp, if (here) Gold else Palette.muted.copy(alpha = 0.25f), shape)
-            .clickable { open(start.screen()) }
-            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
+            .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = Palette.accent, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
-            if (here) {
-                Text("  ·  أنت هنا", color = Gold, style = MaterialTheme.typography.labelMedium)
-            }
+            if (here) Text("  ·  أنت هنا", color = Gold, style = MaterialTheme.typography.labelMedium)
             Text(
-                "سورة ${data.surahNames[start.surah] ?: ""} · صفحة ${numeral(start.page)}",
-                color = Palette.muted, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End,
+                "سورة ${data.surahNames[start.surah] ?: ""}", color = Palette.muted,
+                style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
         }
-        Text(
-            data.openings.getOrNull(start.number).orEmpty(),
-            fontFamily = warsh, fontSize = 19.sp, color = Palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
-        )
-        EighthStrip(data, eighths, current, open)
+        for (n in rows) {
+            val d = data.all[n]
+            ContentsRow(data, d, lit = n == lit, tag = if (nameAhzab && d.startsHizb) DivisionNames.hizb(d.hizb) else null, open)
+        }
     }
 }
 
 /**
- * One cell per eighth, right to left as the muṣḥaf runs, with the quarter names under the cells
- * they begin at (a juzʾ's strip names its two aḥzāb instead).
+ * One eighth: its mark, the words it begins with — quarters stronger, the eighths between quieter —
+ * and its page. [tag] names a ḥizb beginning there.
  */
 @Composable
-private fun EighthStrip(data: DivisionsData, eighths: IntRange, current: Int?, open: (Screen) -> Unit) {
-    val gap = if (eighths.count() > 8) 2.dp else 3.dp
-    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-        for (n in eighths) {
-            val d = data.all[n]
-            val color = when {
-                current == null || current !in eighths -> Palette.accent.copy(alpha = if (d.startsQuarter) 0.30f else 0.14f)
-                n < current -> Palette.accent.copy(alpha = if (d.startsQuarter) 1f else 0.7f)
-                n == current -> Gold
-                else -> Palette.accent.copy(alpha = if (d.startsQuarter) 0.30f else 0.14f)
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(26.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(color)
-                    .clickable { open(d.screen()) }
-                    .semantics { contentDescription = "${DivisionNames.place(d)} · صفحة ${d.page}" },
-            )
+private fun ContentsRow(data: DivisionsData, d: Division, lit: Boolean, tag: String?, open: (Screen) -> Unit) {
+    val warsh = rememberWarshFont()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (lit) Gold.copy(alpha = 0.28f) else Color.Transparent)
+            .clickable { open(d.screen()) }
+            .semantics { contentDescription = "${DivisionNames.place(d)} · صفحة ${d.page}" }
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) { QuarterMark(d, if (lit) Gold else Palette.accent) }
+        Text(
+            data.openings.getOrNull(d.number).orEmpty(),
+            fontFamily = warsh, fontSize = if (d.startsQuarter) 18.sp else 17.sp,
+            fontWeight = if (d.startsQuarter) FontWeight.Medium else FontWeight.Normal,
+            color = if (d.startsQuarter) Palette.ink else Palette.muted,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 6.dp),
+        )
+        if (tag != null) {
+            Text(tag, color = Palette.accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 6.dp))
         }
+        Text(numeral(d.page), color = Palette.muted, style = MaterialTheme.typography.labelMedium)
     }
-    Row(Modifier.padding(top = 4.dp)) {
-        if (eighths.count() > 8) {
-            for (h in listOf(eighths.first / 8 + 1, eighths.first / 8 + 2)) {
-                Text(DivisionNames.hizb(h), color = Palette.muted, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.weight(1f))
-            }
-        } else {
-            for (e in listOf(1, 3, 5, 7)) {
-                Text(if (e == 7) "ثلاثة أرباع" else DivisionNames.eighth(e), color = Palette.muted,
-                    style = MaterialTheme.typography.labelSmall, maxLines = 1, modifier = Modifier.weight(1f))
-            }
-        }
+}
+
+/**
+ * How the margin marks an eighth: a full disc where a ḥizb begins, a disc a quarter, half or three
+ * quarters filled where a quarter does, a small dot for the eighths between.
+ */
+@Composable
+private fun QuarterMark(d: Division, color: Color, size: Dp = 14.dp) {
+    if (!d.startsQuarter) {
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.45f)))
+        return
+    }
+    val filled = if (d.startsHizb) 1f else (d.quarter - 1) / 4f
+    Canvas(Modifier.size(size)) {
+        val stroke = 1.2.dp.toPx()
+        drawCircle(color.copy(alpha = 0.18f))
+        // From the top, clockwise — ◔ ◑ ◕.
+        drawArc(color, startAngle = -90f, sweepAngle = 360f * filled, useCenter = true,
+            topLeft = Offset.Zero, size = Size(this.size.width, this.size.height))
+        drawCircle(color, style = Stroke(stroke), radius = this.size.minDimension / 2 - stroke / 2)
     }
 }

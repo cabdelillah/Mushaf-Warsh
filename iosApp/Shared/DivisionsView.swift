@@ -38,9 +38,10 @@ func currentEighth(_ sdk: MushafSdk) -> Int? {
     sdk.divisionOfPage(page: Int32(ReadingPosition.page)).map { Int($0.number) }
 }
 
-/// «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card — its opening words, sūrah and page —
-/// with a strip of its 8 eighths to open the book at any of them. The ḥizb being read stands out,
-/// its strip filled up to the eighth the reader is in.
+/// «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card listing its 8 eighths like the contents
+/// of a printed muṣḥaf — each with the words it begins with and its page, the quarters marked as the
+/// margin marks them (◔ ◑ ◕). Tap a row to open the book there. The ḥizb being read has a gold
+/// border, and the eighth the reader is in is lit.
 struct AhzabSections: View {
     let data: DivisionsData
     let current: Int?
@@ -52,7 +53,7 @@ struct AhzabSections: View {
                 ForEach([juz * 2 - 1, juz * 2], id: \.self) { hizb in
                     let first = (hizb - 1) * 8
                     DivisionCard(data: data, title: DivisionNames.shared.hizb(n: Int32(hizb)),
-                                 eighths: first..<first + 8, current: current, open: open)
+                                 rows: Array(first..<first + 8), current: current, open: open)
                 }
             }
             .id("juz-\(juz)")
@@ -60,7 +61,7 @@ struct AhzabSections: View {
     }
 }
 
-/// «الأجزاء»: the 30 ajzāʾ as cards, each with a strip of its 16 eighths — its two aḥzāb side by side.
+/// «الأجزاء»: the 30 ajzāʾ as cards listing their 8 quarters — the two aḥzāb named where they begin.
 struct AjzaSections: View {
     let data: DivisionsData
     let current: Int?
@@ -71,7 +72,8 @@ struct AjzaSections: View {
             ForEach(1...30, id: \.self) { juz in
                 let first = (juz - 1) * 16
                 DivisionCard(data: data, title: DivisionNames.shared.juz(n: Int32(juz)),
-                             eighths: first..<first + 16, current: current, open: open)
+                             rows: Array(stride(from: first, to: first + 16, by: 2)), current: current,
+                             open: open, nameAhzab: true)
             }
         }
     }
@@ -101,45 +103,39 @@ struct AhzabView: View {
     }
 }
 
-/// A ḥizb or a juzʾ: its name, sūrah and page, and opening words — tap to open the book there — over
-/// a strip of its [eighths], one cell each, to open the book at any of them. Quarters (and the half)
-/// are the darker cells; the cells already read in the ḥizb being read are filled, its current one gold.
+/// A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number). The
+/// row the reader is in — the last one at or before [current] — is lit; with [nameAhzab], rows where
+/// a ḥizb begins say which.
 private struct DivisionCard: View {
     let data: DivisionsData
     let title: String
-    let eighths: Range<Int>
+    let rows: [Int]
     let current: Int?
     let open: (Route) -> Void
+    var nameAhzab = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let palette = Palette.of(scheme)
-        let start = data.all[eighths.lowerBound]
-        let here = current.map { eighths.contains($0) } ?? false
+        let start = data.all[rows[0]]
+        let end = rows[rows.count - 1] + (nameAhzab ? 1 : 0)
+        let here = current.map { (rows[0]...end).contains($0) } ?? false
+        let lit = here ? rows.last { $0 <= current! } : nil
         VStack(alignment: .leading, spacing: 0) {
-            Button { open(start.route) } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(title).font(.headline).foregroundStyle(palette.accent)
-                        if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
-                        Spacer(minLength: 8)
-                        Text("سورة \(data.surahNames[start.surah] ?? "") · صفحة \(numeral(Int(start.page)))")
-                            .font(.caption).foregroundStyle(palette.muted).lineLimit(1)
-                    }
-                    Text(data.openings.indices.contains(eighths.lowerBound) ? data.openings[eighths.lowerBound] : "")
-                        .font(WarshFont.postScriptName.map { .custom($0, size: 19) } ?? .system(size: 18))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Text(title).font(.headline).foregroundStyle(palette.accent)
+                if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
+                Spacer(minLength: 8)
+                Text("سورة \(data.surahNames[start.surah] ?? "")").font(.caption).foregroundStyle(palette.muted).lineLimit(1)
             }
-            .buttonStyle(.borderless)
-            .padding(.bottom, 10)
-            strip(palette)
+            .padding(.horizontal, 6).padding(.bottom, 4)
+            ForEach(rows, id: \.self) { n in
+                let d = data.all[n]
+                row(d, lit: n == lit, tag: nameAhzab && d.startsHizb ? DivisionNames.shared.hizb(n: d.hizb) : nil, palette)
+            }
         }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
-        .background(here ? Color.mushafGold.opacity(0.12) : palette.tint.opacity(0.35),
+        .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 6)
+        .background(here ? Color.mushafGold.opacity(0.10) : palette.tint.opacity(0.35),
                     in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14)
             .strokeBorder(here ? Color.mushafGold : palette.muted.opacity(0.25), lineWidth: here ? 1.5 : 0.5))
@@ -148,45 +144,66 @@ private struct DivisionCard: View {
         .listRowSeparator(.hidden)
     }
 
-    /// One cell per eighth, right to left as the muṣḥaf runs, with the quarter names under the cells
-    /// they begin at (a juzʾ's strip names its two aḥzāb instead).
-    @ViewBuilder
-    private func strip(_ palette: Palette) -> some View {
-        let wide = eighths.count > 8
-        HStack(spacing: wide ? 2 : 3) {
-            ForEach(eighths, id: \.self) { n in
-                let d = data.all[n]
-                Button { open(d.route) } label: {
-                    RoundedRectangle(cornerRadius: 5).fill(cellColor(n, d, palette)).frame(height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .help("\(divisionPlace(d) ?? "") · صفحة \(numeral(Int(d.page)))")
-                .accessibilityLabel("\(divisionPlace(d) ?? "") · صفحة \(numeral(Int(d.page)))")
+    /// One eighth: its mark, the words it begins with — quarters stronger, the eighths between
+    /// quieter — and its page. [tag] names a ḥizb beginning there.
+    private func row(_ d: Division, lit: Bool, tag: String?, _ palette: Palette) -> some View {
+        let words = data.openings.indices.contains(Int(d.number)) ? data.openings[Int(d.number)] : ""
+        let place = "\(divisionPlace(d) ?? "") · صفحة \(numeral(Int(d.page)))"
+        return Button { open(d.route) } label: {
+            HStack(spacing: 8) {
+                QuarterMark(division: d, color: lit ? .mushafGold : palette.accent).frame(width: 22)
+                Text(words)
+                    .font(WarshFont.postScriptName.map { .custom($0, size: d.startsQuarter ? 18 : 17) } ?? .system(size: 17))
+                    .fontWeight(d.startsQuarter ? .medium : .regular)
+                    .foregroundStyle(d.startsQuarter ? palette.ink : palette.muted)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let tag { Text(tag).font(.caption).foregroundStyle(palette.accent) }
+                Text(numeral(Int(d.page))).font(.caption).foregroundStyle(palette.muted).monospacedDigit()
             }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .frame(minHeight: 40)
+            .background(lit ? Color.mushafGold.opacity(0.28) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
-        HStack(spacing: 0) {
-            if wide {
-                ForEach([eighths.lowerBound / 8 + 1, eighths.lowerBound / 8 + 2], id: \.self) { h in
-                    Text(DivisionNames.shared.hizb(n: Int32(h))).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                ForEach([1, 3, 5, 7], id: \.self) { e in
-                    Text(e == 7 ? "ثلاثة أرباع" : DivisionNames.shared.eighth(eighth: Int32(e)))
-                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .font(.caption2).foregroundStyle(palette.muted)
-        .padding(.top, 4)
+        .buttonStyle(.borderless)
+        .help(place)
+        .accessibilityLabel(place)
     }
+}
 
-    private func cellColor(_ n: Int, _ d: Division, _ palette: Palette) -> Color {
-        guard let current, eighths.contains(current) else {
-            return palette.accent.opacity(d.startsQuarter ? 0.30 : 0.14)
+/// How the margin marks an eighth: a full disc where a ḥizb begins, a disc a quarter, half or three
+/// quarters filled (◔ ◑ ◕) where a quarter does, a small dot for the eighths between.
+private struct QuarterMark: View {
+    let division: Division
+    let color: Color
+
+    var body: some View {
+        if !division.startsQuarter {
+            Circle().fill(color.opacity(0.45)).frame(width: 6, height: 6)
+        } else {
+            let filled = division.startsHizb ? 1.0 : Double(division.quarter - 1) / 4
+            ZStack {
+                Circle().fill(color.opacity(0.18))
+                Pie(fraction: filled).fill(color)
+                Circle().strokeBorder(color, lineWidth: 1.2)
+            }
+            .frame(width: 14, height: 14)
+            .environment(\.layoutDirection, .leftToRight)
         }
-        if n < current { return palette.accent.opacity(d.startsQuarter ? 1 : 0.7) }
-        if n == current { return .mushafGold }
-        return palette.accent.opacity(d.startsQuarter ? 0.30 : 0.14)
+    }
+}
+
+/// A slice from the top, clockwise.
+private struct Pie: Shape {
+    let fraction: Double
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        var p = Path()
+        p.move(to: c)
+        p.addArc(center: c, radius: rect.width / 2, startAngle: .degrees(-90),
+                 endAngle: .degrees(-90 + 360 * fraction), clockwise: false)
+        p.closeSubpath()
+        return p
     }
 }

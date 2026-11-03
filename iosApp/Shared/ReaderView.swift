@@ -45,14 +45,14 @@ struct ReaderView: View {
     private let sdk: MushafSdk
     @StateObject private var player: RecitationPlayer
     @State private var path: [Route] = ReaderView.launchPath()
-    @State private var indexTab = IndexTab.surahs
+    @State private var indexTab = ReaderView.launchTab()
     @State private var divisions: DivisionsData?
     @State private var current: Int?           // the eighth being read, marked in the ajzāʾ and aḥzāb
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
     @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
 
     /// Open the book where the reader left off — at al-Fātiḥa the first time; back leads to the
-    /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` / `-openAt P:S:A` open somewhere else (for testing).
+    /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` / `-openAt P:S:A` / `-index TAB` open somewhere else (for testing).
     private static func launchPath() -> [Route] {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
@@ -60,6 +60,7 @@ struct ReaderView: View {
             return [.book(p)]
         }
         if args.contains("-openBookmarks") { return [.bookmarks] }
+        if args.contains("-index") { return [] }
         // `-openAt P:S:A`: page P, as from the aḥzāb, with S:A lit up.
         if let i = args.firstIndex(of: "-openAt"), i + 1 < args.count {
             let n = args[i + 1].split(separator: ":").compactMap { Int32($0) }
@@ -67,6 +68,17 @@ struct ReaderView: View {
         }
         #endif
         return [.book(ReadingPosition.page)]
+    }
+
+    /// DEBUG: `-index ajza|ahzab` opens on the index, at that tab.
+    private static func launchTab() -> IndexTab {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-index"), i + 1 < args.count, let tab = IndexTab(rawValue: args[i + 1]) {
+            return tab
+        }
+        #endif
+        return .surahs
     }
 
     init() {
@@ -140,7 +152,10 @@ struct ReaderView: View {
             .onChange(of: indexTab) { _, tab in
                 if tab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
-            .onAppear { current = currentEighth(sdk) }
+            .onAppear {
+                current = currentEighth(sdk)
+                if indexTab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
+            }
             .navigationTitle("ورش")
             .navigationDestination(for: Route.self) { route in
                 switch route {
