@@ -45,9 +45,11 @@ func listen(_ player: RecitationPlayer, open: @escaping (Route) -> Void) -> List
     }
 }
 
-/// The eighth (0–479) the reader is in: that of the page last read.
-func currentEighth(_ sdk: MushafSdk) -> Int? {
-    sdk.divisionOfPage(page: Int32(ReadingPosition.page)).map { Int($0.number) }
+/// The eighth (0–479) the reader is in: while reciting, that of the āyah being recited ([playing]);
+/// otherwise that of the page last read.
+func currentEighth(_ sdk: MushafSdk, playing: AyahRef? = nil) -> Int? {
+    if let p = playing { return sdk.divisionAt(surah: p.surah, ayah: p.ayah).map { Int($0.number) } }
+    return sdk.divisionOfPage(page: Int32(ReadingPosition.page)).map { Int($0.number) }
 }
 
 /// «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card listing its 8 eighths like the contents
@@ -124,9 +126,14 @@ struct AhzabView: View {
                                   listen: listen(player, open: open))
                 }
             }
+            .onChange(of: player.playing?.ref) { _, ref in
+                // Following the recitation: "you are here" moves with it, opening the next ḥizb.
+                current = currentEighth(sdk, playing: ref)
+                if let current { expanded.insert(current / 8 + 1) }
+            }
             .onAppear {
                 data = DivisionsData.of(sdk)
-                current = currentEighth(sdk)
+                current = currentEighth(sdk, playing: player.playing?.ref)
                 DispatchQueue.main.async { scroll.scrollTo("juz-\((hizb - 1) / 2 + 1)", anchor: .top) }
             }
         }

@@ -9,6 +9,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
 import com.mushaf.android.data.AudioDownloads
 import com.mushaf.android.ui.numeral
@@ -68,7 +69,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
 
     private val main = MainScope()
     private var controller: MediaController? = null
-    private var pendingStart: Pair<Int, Int>? = null
+    private var pending: (() -> Unit)? = null           // what to do once connected
     private var start: Pair<Int, Int>? = null           // where the current recitation began
     private var active: Reciter? = null
     private var round = 0                               // passes of the passage begun so far
@@ -83,16 +84,34 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
 
     val reciter: Reciter get() = Reciters.byId(_reciterId.value)
 
+    init {
+        // A recitation Android closed the app on (paused in the background, say) is still there,
+        // paused, to resume from where it was.
+        saved()?.let { _playing.value = it.now; _paused.value = true }
+    }
+
     /** Connect to the playback service (called when the activity starts). */
     fun connect() {
-        if (controller != null) return
+        if (controller != null || connecting) return
+        connecting = true
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(object : MediaController.Listener {
+                // The service went away (Android stopped it): the recitation stays, paused, and
+                // resuming connects again and picks up where it was.
+                override fun onDisconnected(disconnected: MediaController) {
+                    if (controller === disconnected) controller = null
+                    if (_playing.value != null) _paused.value = true
+                }
+            })
+            .buildAsync()
         future.addListener({
-            controller = future.get().also { it.addListener(listener) }
-            pendingStart?.let { (s, a) -> pendingStart = null; play(s, a) }
+            connecting = false
+            controller = runCatching { future.get() }.getOrNull()?.also { it.addListener(listener) }
+            pending?.let { pending = null; it() }
         }, ContextCompat.getMainExecutor(context))
     }
+    private var connecting = false
 
     // MARK: Control
 
@@ -108,7 +127,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     /** [again]: going round once more without stopping, so the passes keep counting. */
     private fun play(surah: Int, ayah: Int, again: Boolean) {
         restart?.cancel()
-        val c = controller ?: run { pendingStart = surah to ayah; connect(); return }
+        val c = controller ?: run { pending = { play(surah, ayah, again) }; connect(); return }
         val r = reciter
         active = r
         start = surah to ayah
@@ -130,7 +149,92 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     }
 
     fun pause() { controller?.pause() }
-    fun resume() { controller?.play() }
+
+    /**
+     * Carry on. If the player was let go meanwhile (Android closed the app, or stopped its
+     * service, while paused), the recitation starts again from where it was.
+     */
+    fun resume() {
+        val c = controller
+        if (c != null && c.mediaItemCount > 0) return c.play()
+        if (saved() == null) return
+        if (c == null) { pending = ::resume; connect(); return }
+        main.launch {
+            val (items, at) = resumeQueue() ?: return@launch fail()
+            c.setMediaItems(items, 0, at)
+            c.prepare()
+            c.play()
+            topUp()
+        }
+    }
+
+    /**
+     * For [PlaybackService]: the interrupted recitation's queue and where in its first item to start,
+     * when the notification, lock screen or a headset asks to play after Android closed the app.
+     */
+    suspend fun resumption(): MediaSession.MediaItemsWithStartPosition? {
+        val (items, at) = resumeQueue() ?: return null
+        connect()      // so the queue keeps being topped up as it plays
+        return MediaSession.MediaItemsWithStartPosition(items, 0, at)
+    }
+
+    /**
+     * Plan the saved recitation again from where it stood — the same āyah, repeat and pass, with the
+     * current settings — and return its first part's items and the position (ms) to start at.
+     */
+    private suspend fun resumeQueue(): Pair<List<MediaItem>, Long>? {
+        val s = saved() ?: return null
+        val r = reciter
+        val each = _repeatEach.value
+        val rounds = maxOf(_rounds.value, 1)
+        val now = s.now
+        active = r
+        start = s.start
+        var list = sdk.playlist(s.start.first, s.start.second, scopes[_scope.value], r.id, each, rounds)
+        var at = sdk.playlistPosition(list, now.surah, now.ayah, now.repeat, now.round, each, rounds)
+        if (at < 0) {
+            start = now.surah to now.ayah
+            list = sdk.playlist(now.surah, now.ayah, scopes[_scope.value], r.id, each, rounds)
+            at = 0
+        }
+        // The pass it was in is counted again as its first āyah comes round.
+        round = if (start == now.surah to now.ayah && now.repeat == 1) now.round - 1 else now.round
+        chunks.clear()
+        splitBySurah(list.drop(at)).forEachIndexed { i, part ->
+            chunks.addLast(if (i == 0) Chunk(part.items, (now.repeat - 1).coerceIn(0, each - 1)) else part)
+        }
+        generation++
+        appending = false
+        _error.value = null
+        val first = chunks.removeFirstOrNull() ?: return null
+        val items = mediaItems(first, r) ?: return null
+        _playing.value = now
+        return items to s.positionMs
+    }
+
+    // Where a recitation stands, kept so it can resume even after Android has closed the app.
+
+    private class Saved(val now: Playing, val start: Pair<Int, Int>, val positionMs: Long)
+
+    private fun save(now: Playing) {
+        val from = start ?: (now.surah to now.ayah)
+        prefs.edit()
+            .putString("resume", listOf(now.surah, now.ayah, now.page, now.repeat, now.round, from.first, from.second).joinToString(":"))
+            .putLong("resumeMs", 0)
+            .apply()
+    }
+
+    private fun savePosition() {
+        val c = controller ?: return
+        if (prefs.contains("resume")) prefs.edit().putLong("resumeMs", c.currentPosition.coerceAtLeast(0)).apply()
+    }
+
+    private fun forget() = prefs.edit().remove("resume").remove("resumeMs").apply()
+
+    private fun saved(): Saved? {
+        val f = prefs.getString("resume", null)?.split(":")?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 7 } ?: return null
+        return Saved(Playing(f[0], f[1], f[2], f[3], f[4]), f[5] to f[6], prefs.getLong("resumeMs", 0))
+    }
     fun togglePause() { if (_paused.value) resume() else pause() }
     fun next() { controller?.takeIf { it.hasNextMediaItem() }?.seekToNextMediaItem() }
 
@@ -142,6 +246,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     fun stop() {
         restart?.cancel()
         controller?.run { stop(); clearMediaItems() }
+        forget()
         chunks.clear()
         _playing.value = null
         _paused.value = false
@@ -304,11 +409,13 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
                     if (start == s to a && k == 1 && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) round++
                     Playing(s, a, p, k, round.coerceAtLeast(1))
                 }
+            _playing.value?.let(::save)
             topUp()
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             _paused.value = !playWhenReady && _playing.value != null
+            if (!playWhenReady) savePosition()
         }
 
         override fun onPlaybackStateChanged(state: Int) {

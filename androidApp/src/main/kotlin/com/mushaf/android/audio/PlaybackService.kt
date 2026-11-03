@@ -11,6 +11,12 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import com.mushaf.android.MushafApplication
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * Owns the player so recitation keeps going with the screen off; Media3 shows its controls in the
@@ -18,6 +24,7 @@ import com.google.common.util.concurrent.ListenableFuture
  */
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private val scope = MainScope()
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +55,22 @@ class PlaybackService : MediaSessionService() {
                 ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(
                     mediaItems.map { it.buildUpon().setUri(it.requestMetadata.mediaUri).build() }.toMutableList(),
                 )
+
+                // Play from the notification, lock screen or a headset after Android closed the
+                // app: the recitation carries on from where it was (once the app has started up).
+                override fun onPlaybackResumption(
+                    mediaSession: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    val app = application as MushafApplication
+                    val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    scope.launch {
+                        app.ready.first { it }
+                        val queue = runCatching { app.recitation.resumption() }.getOrNull()
+                        if (queue != null) result.set(queue) else result.setException(IllegalStateException("nothing to resume"))
+                    }
+                    return result
+                }
             })
             .build()
     }
@@ -60,6 +83,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        scope.cancel()
         session?.run {
             player.release()
             release()

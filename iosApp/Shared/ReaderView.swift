@@ -102,6 +102,14 @@ struct ReaderView: View {
         _player = StateObject(wrappedValue: RecitationPlayer(sdk: sdk))
     }
 
+    /// Where the reader is in the ajzāʾ and aḥzāb — the āyah being recited ([playing]), or else the
+    /// page last read — with its ḥizb and juzʾ opened of themselves.
+    private func follow(_ playing: AyahRef?) {
+        let now = currentEighth(sdk, playing: playing)
+        if let now, now != current { openHizb.insert(now / 8 + 1); openJuz.insert(now / 16 + 1) }
+        current = now
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             List {
@@ -154,12 +162,11 @@ struct ReaderView: View {
                 if tab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
             .onAppear {
-                // The ḥizb and juzʾ the reader is in open of themselves.
-                let now = currentEighth(sdk)
-                if let now, now != current { openHizb.insert(now / 8 + 1); openJuz.insert(now / 16 + 1) }
-                current = now
+                follow(player.playing?.ref)
                 if indexTab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
+            // While reciting, "you are here" follows the āyah being recited.
+            .onChange(of: player.playing?.ref) { _, ref in follow(ref) }
             .navigationTitle("ورش")
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -529,11 +536,26 @@ struct BookView: View {
                 .help(pageMarked ? "إزالة علامة الصفحة" : "علامة على هذه الصفحة")
                 NavigationLink(value: Route.search) { Image(systemName: "magnifyingglass") }
                     .help("البحث في القرآن")
-                Button { appearance = scheme == .dark ? .light : .dark } label: {
-                    Image(systemName: scheme == .dark ? "sun.max" : "moon")
+                Button { appearance = isDark ? .light : .dark } label: {
+                    Image(systemName: isDark ? "sun.max" : "moon")
                 }
-                .help(scheme == .dark ? "الوضع الفاتح" : "الوضع الداكن")
+                .help(isDark ? "الوضع الفاتح" : "الوضع الداكن")
             }
+        }
+    }
+
+    /// Whether the book is dark now, from the setting itself: on the Mac a toolbar's colour scheme
+    /// can lag behind the app's appearance, and a switch judged by it would only work once.
+    private var isDark: Bool {
+        switch appearance {
+        case .dark: return true
+        case .light: return false
+        case .system:
+            #if os(macOS)
+            return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            #else
+            return scheme == .dark
+            #endif
         }
     }
 
@@ -559,11 +581,15 @@ struct BookView: View {
     private var crossingNote: some View {
         if let crossing {
             Text(crossing)
-                .font(.callout.weight(.semibold))
+                .font(.headline)
                 .foregroundStyle(Color.mushafGold)
                 .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(Color.mushafGreen.opacity(0.92), in: Capsule())
-                .padding(.top, chrome ? 64 : 16)
+                .background(Color.mushafGreen.opacity(0.94), in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+                // Under the bar while it shows; otherwise on the page's top edge — half in the
+                // margin above where there is one, over the border's ornament, clear of the sūrah's
+                // frame and the text.
+                .padding(.top, chrome ? 64 : max((containerSize.height - pageSize(containerSize).height) / 2 - 18, 6))
                 .transition(.opacity)
                 .allowsHitTesting(false)
         }

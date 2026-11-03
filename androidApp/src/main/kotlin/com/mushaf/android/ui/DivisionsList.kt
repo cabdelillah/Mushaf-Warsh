@@ -1,5 +1,7 @@
 package com.mushaf.android.ui
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.PlayArrow
@@ -105,11 +107,19 @@ fun RecitationController.listen(open: (Screen) -> Unit): Listen = { d, scope ->
     open(d.screen())
 }
 
-/** The eighth (0–479) the reader is in: that of the page last read. */
+/**
+ * The eighth (0–479) the reader is in: while reciting, that of the āyah being recited — following
+ * it as it goes; otherwise that of the page last read.
+ */
 @Composable
-fun rememberCurrentEighth(sdk: MushafSdk): Int? {
+fun rememberCurrentEighth(sdk: MushafSdk, recitation: RecitationController): Int? {
     val context = LocalContext.current
-    return remember { sdk.divisionOfPage(ReadingPosition.page(context))?.number }
+    val playing by recitation.playing.collectAsState()
+    val now = playing
+    return remember(now?.surah, now?.ayah) {
+        if (now != null) sdk.divisionAt(now.surah, now.ayah)?.number
+        else sdk.divisionOfPage(ReadingPosition.page(context))?.number
+    }
 }
 
 /**
@@ -154,7 +164,7 @@ fun LazyListScope.ajzaItems(
 @Composable
 fun AhzabScreen(sdk: MushafSdk, recitation: RecitationController, hizb: Int, open: (Screen) -> Unit, onBack: () -> Unit) {
     val data = rememberDivisions(sdk)
-    val current = rememberCurrentEighth(sdk)
+    val current = rememberCurrentEighth(sdk, recitation)
     val expanded = remember { mutableStateListOf(hizb) }
     // At the heading of the ḥizb's juzʾ: a heading and two aḥzāb for each juzʾ above.
     val state = rememberLazyListState(initialFirstVisibleItemIndex = 3 * ((hizb - 1) / 2))
@@ -177,10 +187,16 @@ private fun JuzHeading(juz: Int) {
 
 private fun SnapshotStateList<Int>.toggle(n: Int) { if (n in this) remove(n) else add(n) }
 
-/** The open cards: at first, the ḥizb and juzʾ the reader is in. */
+/**
+ * The open cards: the ḥizb or juzʾ the reader is in opens of itself (and the next as a recitation
+ * moves on), leaving open any the reader opened.
+ */
 @Composable
-fun rememberOpenCards(current: Int?, perCard: Int): SnapshotStateList<Int> =
-    remember(current) { mutableStateListOf<Int>().apply { current?.let { add(it / perCard + 1) } } }
+fun rememberOpenCards(current: Int?, perCard: Int): SnapshotStateList<Int> {
+    val open = remember { mutableStateListOf<Int>() }
+    LaunchedEffect(current) { current?.let { it / perCard + 1 }?.let { if (it !in open) open.add(it) } }
+    return open
+}
 
 /**
  * A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number) — only

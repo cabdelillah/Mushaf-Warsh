@@ -1,5 +1,7 @@
 package com.mushaf.android.ui
 
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.displayCutout
 import kotlin.math.floor
 
 import com.mushaf.shared.domain.GlyphBox
@@ -522,15 +524,22 @@ fun BookScreen(
                             colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bar),
                         )
                     }
+                    // At the top centre: under the bar while it shows; otherwise on the page's top
+                    // edge — half in the margin above where there is one, over the border's ornament
+                    // and clear of the sūrah's frame and the text — and never under a camera cutout.
+                    val cutout = WindowInsets.displayCutout.getTop(density)
+                    val noteTop = with(density) {
+                        if (chrome) WindowInsets.safeDrawing.getTop(this).toDp() + 72.dp
+                        else max((container.height - pageHeightPx) / 2f - 20.dp.toPx(), cutout + 4.dp.toPx()).toDp()
+                    }
                     AnimatedVisibility(crossing != null, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
                         Surface(
-                            shape = RoundedCornerShape(50), color = Green.copy(alpha = 0.92f),
-                            modifier = Modifier
-                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                                .padding(top = if (chrome) 72.dp else 12.dp),
+                            shape = RoundedCornerShape(50), color = Green.copy(alpha = 0.94f), shadowElevation = 4.dp,
+                            modifier = Modifier.padding(top = noteTop),
                         ) {
-                            Text(crossing ?: "", color = Gold, style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            Text(crossing ?: "", color = Gold, style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp))
                         }
                     }
                     AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {

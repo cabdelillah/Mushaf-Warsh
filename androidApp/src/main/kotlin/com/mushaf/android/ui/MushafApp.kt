@@ -163,7 +163,7 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
     val surahs = remember { sdk.surahs() }
     var tab by rememberSaveable { mutableStateOf(IndexTab.SURAHS) }
     val divisions = rememberDivisions(sdk)
-    val current = rememberCurrentEighth(sdk)
+    val current = rememberCurrentEighth(sdk, recitation)
     val openJuz = rememberOpenCards(current, perCard = 16)
     val openHizb = rememberOpenCards(current, perCard = 8)
     val listen = remember(recitation, open) { recitation.listen(open) }
