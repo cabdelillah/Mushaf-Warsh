@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.platform.LocalConfiguration
 import com.mushaf.shared.data.Tafsirs
 import com.mushaf.android.data.TafsirDownloads
+import com.mushaf.android.data.TafsirChoice
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.AssistChip
 import androidx.compose.material.icons.filled.Search
@@ -180,7 +181,9 @@ fun BookScreen(
     var playerSettings by remember { mutableStateOf(false) }
     val paper by PageImages.paper.collectAsState()
     val night = Palette.isDark
-    val paperColor = if (night) Color(PageImages.tone.apply(paper)) else Color(paper)
+    val nightStyle by Appearance.night.collectAsState()
+    val paperTone by Appearance.paper.collectAsState()
+    val paperColor = Color(if (night) nightStyle.tone.apply(paper) else paperTone.apply(paper))
     // Around the page — above, below, and under the system bars: paper by day, pure black at night
     // (an OLED screen switches those pixels off).
     val screenColor = if (night) Color.Black else paperColor
@@ -310,7 +313,7 @@ fun BookScreen(
             selected = AyahRef(now.surah, now.ayah, now.page)
         }
     }
-    LaunchedEffect(current, night) {
+    LaunchedEffect(current, night, nightStyle) {
         PageImages.prefetch(context, current, night)
         ReadingPosition.save(context, current)
     }
@@ -619,6 +622,7 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
     val repeatEach by recitation.repeatEach.collectAsState()
     val now = playing ?: return
     val surahName = remember(now.surah) { sdk.surahs().firstOrNull { it.number == now.surah }?.nameArabic ?: "" }
+    val reciter = recitation.shownReciter()
     Surface(
         tonalElevation = 3.dp,
         shadowElevation = 6.dp,
@@ -629,7 +633,7 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
             Modifier.navigationBarsPadding().padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ReciterAvatar(recitation.reciter, 36.dp)
+            ReciterAvatar(reciter, 36.dp)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -648,7 +652,7 @@ private fun MiniPlayer(sdk: MushafSdk, recitation: RecitationController, paused:
                     }
                 }
                 Text(
-                    recitation.reciter.nameArabic, style = MaterialTheme.typography.bodySmall, color = Palette.muted,
+                    reciter.nameArabic, style = MaterialTheme.typography.bodySmall, color = Palette.muted,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -781,10 +785,9 @@ private fun AyahDetails(
 @Composable
 private fun TafsirSection(sdk: MushafSdk, ref: AyahRef, onMore: () -> Unit) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("tafsir", Context.MODE_PRIVATE) }
     val installed by TafsirDownloads.installed.collectAsState()
     LaunchedEffect(Unit) { TafsirDownloads.refresh(sdk) }
-    var chosen by remember { mutableStateOf(prefs.getString("source", Tafsirs.MUYASSAR) ?: Tafsirs.MUYASSAR) }
+    val chosen by TafsirChoice.id.collectAsState()
     val available = remember(installed) { sdk.tafsirSources().filter { it.id in installed } }
     val source = available.firstOrNull { it.id == chosen } ?: available.firstOrNull()
     val passages = remember(source?.id, ref) { source?.let { sdk.tafsir(it.id, ref.surah, ref.ayah) }.orEmpty() }
@@ -794,7 +797,7 @@ private fun TafsirSection(sdk: MushafSdk, ref: AyahRef, onMore: () -> Unit) {
         available.forEach { t ->
             FilterChip(
                 selected = t.id == source?.id,
-                onClick = { chosen = t.id; prefs.edit().putString("source", t.id).apply() },
+                onClick = { TafsirChoice.set(context, t.id) },
                 label = { Text(t.nameArabic) },
             )
         }

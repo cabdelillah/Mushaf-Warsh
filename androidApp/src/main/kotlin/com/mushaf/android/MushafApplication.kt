@@ -12,6 +12,9 @@ import com.mushaf.android.audio.RecitationController
 import android.os.SystemClock
 import android.util.Log
 import com.mushaf.android.data.Appearance
+import com.mushaf.android.data.TafsirChoice
+import com.mushaf.android.ui.numeral
+import com.mushaf.shared.domain.DivisionNames
 import com.mushaf.android.data.PageImages
 import com.mushaf.android.data.ReadingPosition
 import com.mushaf.android.data.ThemeMode
@@ -38,6 +41,8 @@ class MushafApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         Appearance.load(this)
+        TafsirChoice.load(this)
+        DivisionNames.digits = ::numeral
         PageImages.configure(this)
         Thread({
             val started = SystemClock.elapsedRealtime()

@@ -1,8 +1,14 @@
 import SwiftUI
+import Shared
 
 @main
 struct MushafApp: App {
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
+
+    init() {
+        // The shared ḥizb and juzʾ names write numbers as the app does.
+        DivisionNames.shared.digits = { numeral(Int(truncating: $0)) }
+    }
 
     var body: some Scene {
         WindowGroup {

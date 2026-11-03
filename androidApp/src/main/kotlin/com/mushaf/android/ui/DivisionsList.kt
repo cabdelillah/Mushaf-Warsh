@@ -1,5 +1,18 @@
 package com.mushaf.android.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.mushaf.android.audio.RecitationController
+import com.mushaf.shared.domain.PlayScope
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -83,6 +96,15 @@ fun rememberDivisions(sdk: MushafSdk): DivisionsData? {
 /** Opening the book at an eighth: its page, the āyah it begins in glowing for a moment. */
 fun Division.screen(): Screen = Screen.Book(page, glow = AyahRef(surah, ayah, page))
 
+/** Reciting from an eighth to the end of its eighth, quarter, ḥizb or juzʾ. */
+typealias Listen = (Division, PlayScope) -> Unit
+
+/** Reciting a part: it starts, and the book opens there to follow it. */
+fun RecitationController.listen(open: (Screen) -> Unit): Listen = { d, scope ->
+    play(d.surah, d.ayah, scope)
+    open(d.screen())
+}
+
 /** The eighth (0–479) the reader is in: that of the page last read. */
 @Composable
 fun rememberCurrentEighth(sdk: MushafSdk): Int? {
@@ -97,14 +119,16 @@ fun rememberCurrentEighth(sdk: MushafSdk): Int? {
  * row until opened ([expanded] holds the open aḥzāb). The ḥizb being read has a gold border, and the
  * eighth the reader is in is lit.
  */
-fun LazyListScope.ahzabItems(data: DivisionsData, current: Int?, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit) {
+fun LazyListScope.ahzabItems(
+    data: DivisionsData, current: Int?, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit, listen: Listen,
+) {
     for (juz in 1..30) {
         item(key = "juz-$juz") { JuzHeading(juz) }
         for (hizb in juz * 2 - 1..juz * 2) {
             item(key = "hizb-$hizb") {
                 val first = (hizb - 1) * 8
-                DivisionCard(data, DivisionNames.hizb(hizb), (first until first + 8).toList(), current, open,
-                    expanded = hizb in expanded, onToggle = { expanded.toggle(hizb) })
+                DivisionCard(data, DivisionNames.hizb(hizb), (first until first + 8).toList(), current, open, listen,
+                    whole = PlayScope.HIZB, expanded = hizb in expanded, onToggle = { expanded.toggle(hizb) })
             }
         }
     }
@@ -114,19 +138,21 @@ fun LazyListScope.ahzabItems(data: DivisionsData, current: Int?, expanded: Snaps
  * «الأجزاء»: the 30 ajzāʾ as cards, opening onto their 8 quarters — the two aḥzāb named where they
  * begin. [expanded] holds the open ajzāʾ.
  */
-fun LazyListScope.ajzaItems(data: DivisionsData, current: Int?, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit) {
+fun LazyListScope.ajzaItems(
+    data: DivisionsData, current: Int?, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit, listen: Listen,
+) {
     for (juz in 1..30) {
         item(key = "juz-$juz") {
             val first = (juz - 1) * 16
-            DivisionCard(data, DivisionNames.juz(juz), (first until first + 16 step 2).toList(), current, open,
-                expanded = juz in expanded, onToggle = { expanded.toggle(juz) }, nameAhzab = true)
+            DivisionCard(data, DivisionNames.juz(juz), (first until first + 16 step 2).toList(), current, open, listen,
+                whole = PlayScope.JUZ, expanded = juz in expanded, onToggle = { expanded.toggle(juz) }, nameAhzab = true)
         }
     }
 }
 
 /** The aḥzāb on their own, opened from the reading bar at the ḥizb being read. */
 @Composable
-fun AhzabScreen(sdk: MushafSdk, hizb: Int, open: (Screen) -> Unit, onBack: () -> Unit) {
+fun AhzabScreen(sdk: MushafSdk, recitation: RecitationController, hizb: Int, open: (Screen) -> Unit, onBack: () -> Unit) {
     val data = rememberDivisions(sdk)
     val current = rememberCurrentEighth(sdk)
     val expanded = remember { mutableStateListOf(hizb) }
@@ -135,7 +161,7 @@ fun AhzabScreen(sdk: MushafSdk, hizb: Int, open: (Screen) -> Unit, onBack: () ->
     Rtl {
         Scaffold(topBar = { Bar("الأحزاب", onBack) }) { padding ->
             LazyColumn(state = state, contentPadding = padding) {
-                if (data != null) ahzabItems(data, current, expanded, open)
+                if (data != null) ahzabItems(data, current, expanded, open, recitation.listen(open))
             }
         }
     }
@@ -158,9 +184,9 @@ fun rememberOpenCards(current: Int?, perCard: Int): SnapshotStateList<Int> =
 
 /**
  * A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number) — only
- * the first until [expanded]; the heading opens and closes it ([onToggle]). The row the reader is
- * in — the last one at or before [current] — is lit; with [nameAhzab], rows where a ḥizb begins say
- * which.
+ * the first until [expanded]; the heading opens and closes it ([onToggle]), and its play button
+ * recites it all ([whole]). The row the reader is in — the last one at or before [current] — is lit;
+ * with [nameAhzab], rows where a ḥizb begins say which.
  */
 @Composable
 private fun DivisionCard(
@@ -169,6 +195,8 @@ private fun DivisionCard(
     rows: List<Int>,
     current: Int?,
     open: (Screen) -> Unit,
+    listen: Listen,
+    whole: PlayScope,
     expanded: Boolean,
     onToggle: () -> Unit,
     nameAhzab: Boolean = false,
@@ -197,6 +225,9 @@ private fun DivisionCard(
                 style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = { listen(start, whole) }, modifier = Modifier.padding(start = 2.dp).size(36.dp)) {
+                Icon(Icons.Filled.PlayCircle, "استمع إلى $title", tint = Palette.accent, modifier = Modifier.size(24.dp))
+            }
             Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                 if (expanded) "إخفاء الأثمان" else "إظهار الأثمان", tint = Palette.muted,
                 modifier = Modifier.padding(start = 6.dp).size(22.dp))
@@ -204,7 +235,7 @@ private fun DivisionCard(
         @Composable
         fun row(n: Int) {
             val d = data.all[n]
-            ContentsRow(data, d, lit = n == lit, tag = if (nameAhzab && d.startsHizb) DivisionNames.hizb(d.hizb) else null, open)
+            ContentsRow(data, d, lit = n == lit, tag = if (nameAhzab && d.startsHizb) DivisionNames.hizb(d.hizb) else null, open, listen)
         }
         row(rows.first())
         AnimatedVisibility(expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
@@ -215,18 +246,25 @@ private fun DivisionCard(
 
 /**
  * One eighth: its mark, the words it begins with — quarters stronger, the eighths between quieter —
- * and its page. [tag] names a ḥizb beginning there.
+ * and its page. [tag] names a ḥizb beginning there. Tap to open the book there; long-press to
+ * recite from it to the end of its eighth, quarter, ḥizb or juzʾ.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContentsRow(data: DivisionsData, d: Division, lit: Boolean, tag: String?, open: (Screen) -> Unit) {
+private fun ContentsRow(data: DivisionsData, d: Division, lit: Boolean, tag: String?, open: (Screen) -> Unit, listen: Listen) {
     val warsh = rememberWarshFont()
+    val haptics = LocalHapticFeedback.current
+    var menu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (lit) Gold.copy(alpha = 0.28f) else Color.Transparent)
-            .clickable { open(d.screen()) }
+            .combinedClickable(
+                onLongClickLabel = "تلاوة",
+                onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
+            ) { open(d.screen()) }
             .semantics { contentDescription = "${DivisionNames.place(d)} · صفحة ${d.page}" }
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -244,8 +282,19 @@ private fun ContentsRow(data: DivisionsData, d: Division, lit: Boolean, tag: Str
             Text(tag, color = Palette.accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 6.dp))
         }
         Text(numeral(d.page), color = Palette.muted, style = MaterialTheme.typography.labelMedium)
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            for ((scope, part) in ListenTo) DropdownMenuItem(
+                text = { Text("استمع إلى نهاية $part") },
+                leadingIcon = { Icon(Icons.Filled.PlayArrow, null, tint = Palette.accent) },
+                onClick = { menu = false; listen(d, scope) },
+            )
+        }
     }
 }
+
+private val ListenTo = listOf(
+    PlayScope.EIGHTH to "الثمن", PlayScope.QUARTER to "الربع", PlayScope.HIZB to "الحزب", PlayScope.JUZ to "الجزء",
+)
 
 /**
  * How the margin marks an eighth: a full disc where a ḥizb begins, a disc a quarter, half or three

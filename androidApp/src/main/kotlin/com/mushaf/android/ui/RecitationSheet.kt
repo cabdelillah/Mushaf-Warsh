@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import com.mushaf.android.audio.RecitationController
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.Reciter
+import com.mushaf.shared.data.Reciters
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -102,8 +103,10 @@ import kotlin.math.max
 
 
 /** The labels of [RecitationController.scopes], in order. */
-private val ScopeLabels = listOf("المصحف", "السورة", "الصفحة")
-private val ScopeEnds = listOf("حتى نهاية المصحف", "حتى نهاية السورة", "حتى نهاية الصفحة")
+private val ScopeLabels = listOf("المصحف", "السورة", "الصفحة", "الجزء", "الحزب", "الربع", "الثمن")
+private val ScopeEnds = ScopeLabels.map { "حتى نهاية $it" }
+/** How far, in two rows: the muṣḥaf, sūrah and page; then its parts, juzʾ to eighth. */
+private val ScopeRows = listOf(0..2, 3..6)
 
 private const val MAX_REPEAT = 50
 
@@ -158,17 +161,17 @@ fun RecitationSheet(
                 }
             }
 
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(40.dp)) {
-                ScopeLabels.forEachIndexed { i, label ->
-                    SegmentedButton(
+            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (row in ScopeRows) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(40.dp)) {
+                    for (i in row) SegmentedButton(
                         selected = i == scopeIndex,
                         onClick = { recitation.setScope(i) },
-                        shape = SegmentedButtonDefaults.itemShape(i, ScopeLabels.size),
+                        shape = SegmentedButtonDefaults.itemShape(i - row.first, row.count()),
                         colors = SegmentedButtonDefaults.colors(
                             activeContainerColor = Palette.tint, activeContentColor = Palette.accent, activeBorderColor = Palette.accent.copy(alpha = 0.5f),
                         ),
                         icon = {},
-                    ) { Text(label, style = MaterialTheme.typography.labelLarge) }
+                    ) { Text(ScopeLabels[i], style = MaterialTheme.typography.labelLarge) }
                 }
             }
 
@@ -212,6 +215,16 @@ private fun summary(repeatEach: Int, rounds: Int, scope: Int): String {
     return listOfNotNull(each, passage, ScopeEnds[scope]).joinToString("، ")
 }
 
+/**
+ * The chosen reciter, followed: a change (in the sheet or the settings) redraws whatever shows it —
+ * [RecitationController.reciter] alone is a plain read and would keep showing the old one.
+ */
+@Composable
+fun RecitationController.shownReciter(): Reciter {
+    val id by reciterId.collectAsState()
+    return remember(id) { Reciters.byId(id) }
+}
+
 /** What's reciting now, in one slim strip: the āyah, the reciter, the repeats, and the controls. */
 @Composable
 private fun NowPlaying(
@@ -223,6 +236,7 @@ private fun NowPlaying(
     rounds: Int,
 ) {
     val surahName = remember(now.surah) { sdk.surahs().firstOrNull { it.number == now.surah }?.nameArabic ?: "" }
+    val reciter = recitation.shownReciter()
     val progress = listOfNotNull(
         if (repeatEach > 1) "التكرار ${numeral(now.repeat)}/${numeral(repeatEach)}" else null,
         when (rounds) {
@@ -240,7 +254,7 @@ private fun NowPlaying(
             .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ReciterAvatar(recitation.reciter, 38.dp)
+        ReciterAvatar(reciter, 38.dp)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -249,7 +263,7 @@ private fun NowPlaying(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                progress.ifEmpty { recitation.reciter.nameArabic },
+                progress.ifEmpty { reciter.nameArabic },
                 color = if (progress.isEmpty()) Color.White.copy(alpha = 0.7f) else Gold,
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
@@ -281,7 +295,7 @@ private fun NowPlaying(
 
 /** A reciter to pick: their monogram, ringed when chosen, and their name. */
 @Composable
-private fun ReciterCard(reciter: Reciter, selected: Boolean, onClick: () -> Unit) {
+internal fun ReciterCard(reciter: Reciter, selected: Boolean, onClick: () -> Unit) {
     val scale by animateFloatAsState(if (selected) 1f else 0.9f, spring(dampingRatio = 0.55f, stiffness = 400f), label = "scale")
     val ring by animateColorAsState(if (selected) Palette.accent else Color.Transparent, label = "ring")
     Column(

@@ -1,5 +1,6 @@
 package com.mushaf.android.ui
 
+import com.mushaf.android.data.Appearance
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -25,12 +26,9 @@ const val PAGE_ASPECT = 2520f / 3858f // width / height of a muṣḥaf page
 val Green = Color(0xFF0B4A38)
 val Gold = Color(0xFFD9B45A)
 
-/** Show numbers in Arabic-Indic digits (٠١٢…) instead of Western ones — to become a setting. */
-var arabicIndicDigits = false
-
-/** A number as the app shows it: Western digits unless [arabicIndicDigits]. */
+/** A number as the app shows it: Western digits, or Arabic-Indic (٠١٢…) if chosen in the settings. */
 fun numeral(n: Int): String =
-    if (!arabicIndicDigits) n.toString()
+    if (!Appearance.arabicDigits) n.toString()
     else n.toString().map { if (it in '0'..'9') '٠' + (it - '0') else it }.joinToString("")
 
 fun timesLabel(n: Int): String = when (n) {

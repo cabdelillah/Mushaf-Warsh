@@ -72,7 +72,7 @@ class MushafSdk(
     fun isComplete(): Boolean = repository.isComplete()
 
     private val bookmarkRepository = BookmarkRepository(driverFactory)
-    private val recitationPlanner = RecitationPlanner(repository)
+    private val recitationPlanner = RecitationPlanner(repository) { divisionIndex }
 
     /** Available Warsh reciters (dev-only sources; see docs/roadmap.md). */
     fun reciters(): List<Reciter> = Reciters.all

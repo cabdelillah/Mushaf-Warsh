@@ -33,6 +33,18 @@ extension Division {
     var route: Route { .opening(Int(page), AyahRef(surah: surah, ayah: ayah, page: page)) }
 }
 
+/// Reciting from an eighth to the end of its eighth, quarter, ḥizb or juzʾ.
+typealias Listen = (Division, PlayScope) -> Void
+
+/// Reciting a part: it starts, and the book opens there to follow it.
+@MainActor
+func listen(_ player: RecitationPlayer, open: @escaping (Route) -> Void) -> Listen {
+    { d, scope in
+        player.play(from: AyahRef(surah: d.surah, ayah: d.ayah, page: d.page), scope: scope)
+        open(d.route)
+    }
+}
+
 /// The eighth (0–479) the reader is in: that of the page last read.
 func currentEighth(_ sdk: MushafSdk) -> Int? {
     sdk.divisionOfPage(page: Int32(ReadingPosition.page)).map { Int($0.number) }
@@ -48,6 +60,7 @@ struct AhzabSections: View {
     let current: Int?
     @Binding var expanded: Set<Int>
     let open: (Route) -> Void
+    let listen: Listen
 
     var body: some View {
         ForEach(1...30, id: \.self) { juz in
@@ -55,8 +68,8 @@ struct AhzabSections: View {
                 ForEach([juz * 2 - 1, juz * 2], id: \.self) { hizb in
                     let first = (hizb - 1) * 8
                     DivisionCard(data: data, title: DivisionNames.shared.hizb(n: Int32(hizb)),
-                                 rows: Array(first..<first + 8), current: current, open: open,
-                                 expanded: expanded.contains(hizb)) { expanded.toggle(hizb) }
+                                 rows: Array(first..<first + 8), current: current, open: open, listen: listen,
+                                 whole: .hizb, expanded: expanded.contains(hizb)) { expanded.toggle(hizb) }
                 }
             }
             .id("juz-\(juz)")
@@ -71,6 +84,7 @@ struct AjzaSections: View {
     let current: Int?
     @Binding var expanded: Set<Int>
     let open: (Route) -> Void
+    let listen: Listen
 
     var body: some View {
         Section {
@@ -78,7 +92,8 @@ struct AjzaSections: View {
                 let first = (juz - 1) * 16
                 DivisionCard(data: data, title: DivisionNames.shared.juz(n: Int32(juz)),
                              rows: Array(stride(from: first, to: first + 16, by: 2)), current: current,
-                             open: open, expanded: expanded.contains(juz), nameAhzab: true) { expanded.toggle(juz) }
+                             open: open, listen: listen, whole: .juz, expanded: expanded.contains(juz),
+                             nameAhzab: true) { expanded.toggle(juz) }
             }
         }
     }
@@ -89,6 +104,7 @@ struct AhzabView: View {
     let sdk: MushafSdk
     let hizb: Int
     let open: (Route) -> Void
+    @EnvironmentObject private var player: RecitationPlayer
     @State private var data: DivisionsData?
     @State private var current: Int?
     @State private var expanded: Set<Int>
@@ -103,7 +119,10 @@ struct AhzabView: View {
     var body: some View {
         ScrollViewReader { scroll in
             List {
-                if let data { AhzabSections(data: data, current: current, expanded: $expanded, open: open) }
+                if let data {
+                    AhzabSections(data: data, current: current, expanded: $expanded, open: open,
+                                  listen: listen(player, open: open))
+                }
             }
             .onAppear {
                 data = DivisionsData.of(sdk)
@@ -123,15 +142,18 @@ extension Set where Element == Int {
 }
 
 /// A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number) — only
-/// the first until [expanded]; the heading opens and closes it ([onToggle]). The row the reader is in
-/// — the last one at or before [current] — is lit; with [nameAhzab], rows where a ḥizb begins say
-/// which.
+/// the first until [expanded]; the heading opens and closes it ([onToggle]), and its play button
+/// recites it all ([whole]). The row the reader is in — the last one at or before [current] — is lit;
+/// with [nameAhzab], rows where a ḥizb begins say which. A row's menu (long press, or right-click)
+/// recites from it to the end of its eighth, quarter, ḥizb or juzʾ.
 private struct DivisionCard: View {
     let data: DivisionsData
     let title: String
     let rows: [Int]
     let current: Int?
     let open: (Route) -> Void
+    let listen: Listen
+    let whole: PlayScope
     let expanded: Bool
     var nameAhzab = false
     let onToggle: () -> Void
@@ -144,21 +166,34 @@ private struct DivisionCard: View {
         let here = current.map { (rows[0]...end).contains($0) } ?? false
         let lit = here ? rows.last { $0 <= current! } : nil
         VStack(alignment: .leading, spacing: 0) {
-            Button(action: onToggle) {
-                HStack(spacing: 6) {
-                    Text(title).font(.headline).foregroundStyle(palette.accent)
-                    if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
-                    Spacer(minLength: 8)
-                    Text("سورة \(data.surahNames[start.surah] ?? "")").font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+            HStack(spacing: 4) {
+                Button(action: onToggle) {
+                    HStack(spacing: 6) {
+                        Text(title).font(.headline).foregroundStyle(palette.accent)
+                        if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
+                        Spacer(minLength: 8)
+                        Text("سورة \(data.surahNames[start.surah] ?? "")").font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+                    }
+                    .padding(.horizontal, 6).padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                Button { listen(start, whole) } label: {
+                    Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(palette.accent)
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help("استمع إلى \(title)")
+                .accessibilityLabel("استمع إلى \(title)")
+                Button(action: onToggle) {
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold)).foregroundStyle(palette.muted)
                         .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .frame(width: 28, height: 32).contentShape(Rectangle())
                 }
-                .padding(.horizontal, 6).padding(.vertical, 4)
-                .contentShape(Rectangle())
+                .buttonStyle(.borderless)
+                .help(expanded ? "إخفاء الأثمان" : "إظهار الأثمان")
             }
-            .buttonStyle(.borderless)
-            .help(expanded ? "إخفاء الأثمان" : "إظهار الأثمان")
             ForEach(expanded ? rows : [rows[0]], id: \.self) { n in
                 let d = data.all[n]
                 row(d, lit: n == lit, tag: nameAhzab && d.startsHizb ? DivisionNames.shared.hizb(n: d.hizb) : nil, palette)
@@ -199,7 +234,15 @@ private struct DivisionCard: View {
         .buttonStyle(.borderless)
         .help(place)
         .accessibilityLabel(place)
+        .contextMenu {
+            ForEach(Self.listenTo.indices, id: \.self) { i in
+                let (scope, part) = Self.listenTo[i]
+                Button { listen(d, scope) } label: { Label("استمع إلى نهاية \(part)", systemImage: "play.fill") }
+            }
+        }
     }
+
+    private static let listenTo: [(PlayScope, String)] = [(.eighth, "الثمن"), (.quarter, "الربع"), (.hizb, "الحزب"), (.juz, "الجزء")]
 }
 
 /// How the margin marks an eighth: a full disc where a ḥizb begins, a disc a quarter, half or three

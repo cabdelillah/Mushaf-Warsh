@@ -53,13 +53,20 @@ object Reciters {
  */
 private const val COMMONS = "https://upload.wikimedia.org/wikipedia/commons"
 
-/** Builds what to play from a starting āyah. Pure logic over the repository — no playback here. */
-class RecitationPlanner(private val repository: QuranRepository) {
+/**
+ * Builds what to play from a starting āyah. Pure logic over the repository and the muṣḥaf's
+ * eighths ([divisions]) — no playback here.
+ */
+class RecitationPlanner(
+    private val repository: QuranRepository,
+    private val divisions: () -> DivisionIndex = { DivisionIndex(emptyList()) },
+) {
 
     /**
      * The āyāt to recite starting at [surah]:[ayah], in order, each repeated [repeatEach] times:
-     * to the end of the Qur'an ([PlayScope.CONTINUOUS]), the sūrah, or the page it sits on — and
-     * the whole passage played [rounds] times (for memorization).
+     * to the end of the Qur'an ([PlayScope.CONTINUOUS]), the sūrah, the page it sits on, or the
+     * juzʾ, ḥizb, quarter or eighth it's in — and the whole passage played [rounds] times (for
+     * memorization).
      */
     fun playlist(
         surah: Int,
@@ -78,6 +85,7 @@ class RecitationPlanner(private val repository: QuranRepository) {
             PlayScope.CONTINUOUS -> (surah..LAST_SURAH).flatMap { s ->
                 repository.ayahs(s).filter { s > surah || it.number >= ayah }
             }
+            PlayScope.JUZ, PlayScope.HIZB, PlayScope.QUARTER, PlayScope.EIGHTH -> toEndOfPart(surah, ayah, scope)
         }
         val times = repeatEach.coerceAtLeast(1)
         val once = ayahs.flatMap { a ->
@@ -107,6 +115,30 @@ class RecitationPlanner(private val repository: QuranRepository) {
         val passLength = items.size / passes
         val first = (0 until passLength).firstOrNull { items[it].surah == surah && items[it].ayah == ayah } ?: return -1
         return (round.coerceIn(1, passes) - 1) * passLength + first + (repeat.coerceIn(1, times) - 1)
+    }
+
+    /**
+     * From [surah]:[ayah] to the end of the juzʾ, ḥizb, quarter or eighth it's in: up to the āyah
+     * before the next one begins — or through the āyah it begins in, where that's mid-āyah (at a
+     * ۞), since the āyah is recited whole. An eighth beginning inside the starting āyah counts as
+     * begun there, so reciting "this ḥizb" from its first āyah recites that ḥizb.
+     */
+    private fun toEndOfPart(surah: Int, ayah: Int, scope: PlayScope): List<Ayah> {
+        val index = divisions()
+        val first = index.all.lastOrNull { it.surah == surah && it.ayah == ayah } ?: index.at(surah, ayah)
+            ?: return emptyList()
+        val end = index.all.drop(first.number + 1).firstOrNull {
+            when (scope) {
+                PlayScope.JUZ -> it.juz != first.juz
+                PlayScope.HIZB -> it.hizb != first.hizb
+                PlayScope.QUARTER -> it.hizb != first.hizb || it.quarter != first.quarter
+                else -> true
+            }
+        }
+        fun within(a: Ayah) = end == null || a.surah < end.surah ||
+            (a.surah == end.surah && (a.number < end.ayah || (a.number == end.ayah && end.offset > 0)))
+        val last = end?.surah ?: LAST_SURAH
+        return (surah..last).flatMap { s -> repository.ayahs(s).filter { (s > surah || it.number >= ayah) && within(it) } }
     }
 
     private companion object {

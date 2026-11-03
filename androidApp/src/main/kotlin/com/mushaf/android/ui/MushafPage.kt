@@ -43,11 +43,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import com.mushaf.android.data.LaidPage
 import com.mushaf.android.data.PageImages
+import com.mushaf.android.data.Appearance
+import com.mushaf.android.data.PaperTone
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.GlyphBox
 
-/** The night tone without its stroke weight, as a filter: shown while a page's night copy is made. */
-private val NightStandIn = ColorFilter.colorMatrix(ColorMatrix(PageImages.tone.colorMatrix()))
 
 private val Playing = Color(0x3822A04B)   // the āyah being recited
 private val Selected = Color(0x47FFD54F)  // the tapped āyah
@@ -73,12 +73,24 @@ fun MushafPage(
         .let { if (it < GlyphBox.REF_HEIGHT + 8) GlyphBox.REF_HEIGHT.toInt() else it }   // a spread: as printed
     val version by PageImages.version.collectAsState()
     val night = Palette.isDark
+    val nightStyle by Appearance.night.collectAsState()
+    val paperTone by Appearance.paper.collectAsState()
     // At night, the page's night copy — or, until it's made, the day page under a quick filter.
     val nightPage = remember(page, height, version, night) { if (night) PageImages.get(page, height, night = true) else null }
     val dayPage = remember(page, height, version) { PageImages.get(page, height) }
     val laid = nightPage ?: dayPage
-    val filter = if (night && nightPage == null) NightStandIn else null
-    LaunchedEffect(page, height, night) { PageImages.want(context, page, height, night) }
+    // At night until its night copy is made: the night tone without its stroke weight, as a filter.
+    // By day on sepia paper: the page multiplied by the paper's colour.
+    val filter = remember(night, nightPage == null, nightStyle, paperTone) {
+        when {
+            night && nightPage == null -> ColorFilter.colorMatrix(ColorMatrix(nightStyle.tone.colorMatrix()))
+            !night && paperTone != PaperTone.WHITE -> paperTone.color.let {
+                ColorFilter.colorMatrix(ColorMatrix().apply { setToScale((it shr 16 and 0xFF) / 255f, (it shr 8 and 0xFF) / 255f, (it and 0xFF) / 255f, 1f) })
+            }
+            else -> null
+        }
+    }
+    LaunchedEffect(page, height, night, nightStyle) { PageImages.want(context, page, height, night) }
     val boxes = remember(page) { sdk.glyphsForPage(page) }
     val select by rememberUpdatedState(onSelect)
     val tap by rememberUpdatedState(onTap)
@@ -95,7 +107,7 @@ fun MushafPage(
     Box(
         Modifier
             .requiredSize(size)
-            .background(if (night) Color(PageImages.tone.apply(paper)) else Color(paper))
+            .background(Color(if (night) nightStyle.tone.apply(paper) else paperTone.apply(paper)))
             .pointerInput(page) {
                 detectTapGestures(
                     onTap = { tap() },                        // show / hide the reading controls

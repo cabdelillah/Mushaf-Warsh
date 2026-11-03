@@ -102,8 +102,11 @@ object PageImages {
      */
     private var height = PRINTED_HEIGHT
 
-    /** How pages look at night. */
-    val tone: NightTone = NightTone.Bold
+    /** How pages look at night (chosen in the settings). */
+    val tone: NightTone get() = Appearance.night.value.tone
+
+    /** A page's night copy, in the night style chosen now: changing it makes new ones. */
+    private fun nightKey(page: Int, height: Int) = "$page@$height#${Appearance.night.value}"
 
     /** Whether the reader is in dark mode: pages are then also made in [tone]. */
     private var night = false
@@ -128,7 +131,7 @@ object PageImages {
     fun get(page: Int, height: Int, night: Boolean = false): LaidPage? {
         val image = images.get(page) ?: return null
         val day = if (height <= PRINTED_HEIGHT) LaidPage.plain(image) else laid.get("$page@$height") ?: return null
-        return if (night) nights.get("$page@$height") else day
+        return if (night) nights.get(nightKey(page, height)) else day
     }
 
     fun want(context: Context, page: Int, height: Int, night: Boolean = this.night) {
@@ -160,10 +163,11 @@ object PageImages {
 
     /** Once a page is laid out, make its night copy too while the reader is in dark mode. */
     private fun darken(page: Int, height: Int) {
-        val key = "$page@$height"
+        val key = nightKey(page, height)
         if (!night || nights.get(key) != null) return
         val day = get(page, height) ?: return
         if (!inFlight.add("night $key")) return
+        val tone = tone
         scope.launch {
             val started = SystemClock.elapsedRealtime()
             val image = worker.run(page) {

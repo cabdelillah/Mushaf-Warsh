@@ -34,6 +34,52 @@ enum PanelSide: String, CaseIterable, Identifiable {
     static let storageKey = "panelSide"
 }
 
+/// The paper by day (saved as "paper"): as printed, or a warm sepia — the page multiplied by its
+/// colour, so white paper turns cream and the ink stays dark.
+enum PaperTone: String, CaseIterable, Identifiable {
+    case white, sepia
+    var id: String { rawValue }
+    var label: String { self == .white ? "أبيض" : "عاجي" }
+
+    /// What a page is multiplied by.
+    var multiply: Color { self == .white ? .white : Color(red: 0xF3 / 255, green: 0xE6 / 255, blue: 0xCC / 255) }
+
+    /// Plain paper of this tone, [white] light (as the paper around a page is drawn).
+    func paper(_ white: Double) -> Color {
+        self == .white ? Color(white: white)
+            : Color(red: white * 0xF3 / 255, green: white * 0xE6 / 255, blue: white * 0xCC / 255)
+    }
+
+    static let storageKey = "paper"
+    static var current: PaperTone { PaperTone(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .white }
+}
+
+/// How pages look at night (saved as "nightStyle"): the ink bold, as printed but softer, or at the
+/// highest contrast — the shared night tones.
+enum NightStyle: String, CaseIterable, Identifiable {
+    case bold, soft, contrast
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .bold: return "خط عريض"
+        case .soft: return "هادئ"
+        case .contrast: return "تباين عالٍ"
+        }
+    }
+
+    var tone: NightTone {
+        switch self {
+        case .bold: return NightTone.companion.Bold
+        case .soft: return NightTone.companion.Soft
+        case .contrast: return NightTone.companion.HighContrast
+        }
+    }
+
+    static let storageKey = "nightStyle"
+    static var current: NightStyle { NightStyle(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .bold }
+}
+
 /// The deep green and gold of the app: the same in light and dark.
 extension Color {
     static let mushafGreen = Color(red: 0x0B / 255, green: 0x4A / 255, blue: 0x38 / 255)
@@ -69,9 +115,9 @@ struct Palette {
     }
 }
 
-/// How pages look at night (shared with Android): charcoal paper, off-white ink, heavier strokes.
+/// How pages look at night (shared with Android), in the style chosen in the settings.
 enum Night {
-    static let tone = NightTone.companion.Bold
+    static var tone: NightTone { NightStyle.current.tone }
     /// The paper colour of a page at night (white paper in [tone]).
-    static let paper = Color(argb: tone.apply(argb: Int32(bitPattern: 0xFFFF_FFFF)))
+    static var paper: Color { Color(argb: tone.apply(argb: Int32(bitPattern: 0xFFFF_FFFF))) }
 }

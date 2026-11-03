@@ -104,7 +104,7 @@ private fun Preparing(onBook: Boolean) {
     val color = when {
         !onBook -> MaterialTheme.colorScheme.background
         Palette.isDark -> Color.Black
-        else -> Color(paper)
+        else -> Color(Appearance.paper.collectAsState().value.apply(paper))
     }
     var long by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(700); long = true }

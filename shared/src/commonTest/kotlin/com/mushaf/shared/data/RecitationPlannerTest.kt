@@ -2,6 +2,7 @@ package com.mushaf.shared.data
 
 import com.mushaf.shared.domain.Ayah
 import com.mushaf.shared.domain.Bayt
+import com.mushaf.shared.domain.Division
 import com.mushaf.shared.domain.GlyphBox
 import com.mushaf.shared.domain.Matn
 import com.mushaf.shared.domain.PlayScope
@@ -29,7 +30,13 @@ class RecitationPlannerTest {
         override fun glyphsForPage(page: Int): List<GlyphBox> = emptyList()
     }
 
-    private val planner = RecitationPlanner(FakeRepository())
+    /**
+     * Eighths: the 1st at 1:1, the 2nd at 1:3, the 3rd (a quarter) mid-way through 2:2 at a ۞, the
+     * 4th at 2:3 — all in the first ḥizb, which runs on past the end of the fake muṣḥaf.
+     */
+    private val planner = RecitationPlanner(FakeRepository()) {
+        DivisionIndex(listOf(Division(0, 1, 1, 0, 1), Division(1, 1, 3, 0, 1), Division(2, 2, 2, 5, 1), Division(3, 2, 3, 0, 2)))
+    }
     private val reciter = Reciters.all.first()
 
     private fun keys(items: List<com.mushaf.shared.domain.RecitationItem>) = items.map { "${it.surah}:${it.ayah}" }
@@ -48,6 +55,31 @@ class RecitationPlannerTest {
     fun continuousScopeCrossesIntoTheNextSurah() {
         assertEquals(listOf("1:3", "2:1", "2:2", "2:3", "2:4"),
             keys(planner.playlist(1, 3, PlayScope.CONTINUOUS, reciter)))
+    }
+
+    @Test
+    fun eighthScopeStopsWhereTheNextEighthBegins() {
+        assertEquals(listOf("1:1", "1:2"), keys(planner.playlist(1, 1, PlayScope.EIGHTH, reciter)))
+    }
+
+    @Test
+    fun aPartEndingMidAyahRecitesThatAyahWhole() {
+        assertEquals(listOf("1:3", "2:1", "2:2"), keys(planner.playlist(1, 3, PlayScope.EIGHTH, reciter)))
+    }
+
+    @Test
+    fun anEighthBeginningInsideTheStartingAyahCountsAsBegunThere() {
+        assertEquals(listOf("2:2"), keys(planner.playlist(2, 2, PlayScope.EIGHTH, reciter)))
+    }
+
+    @Test
+    fun quarterScopeRunsToTheNextQuarter() {
+        assertEquals(listOf("1:1", "1:2", "1:3", "2:1", "2:2"), keys(planner.playlist(1, 1, PlayScope.QUARTER, reciter)))
+    }
+
+    @Test
+    fun hizbScopeRunsOnWhenNoOtherHizbFollows() {
+        assertEquals(listOf("2:3", "2:4"), keys(planner.playlist(2, 3, PlayScope.HIZB, reciter)))
     }
 
     @Test

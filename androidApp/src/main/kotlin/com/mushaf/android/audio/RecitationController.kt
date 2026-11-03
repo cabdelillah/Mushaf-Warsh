@@ -45,7 +45,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     data class Playing(val surah: Int, val ayah: Int, val page: Int, val repeat: Int = 1, val round: Int = 1)
 
     val reciters: List<Reciter> = sdk.reciters()
-    val scopes = listOf(PlayScope.CONTINUOUS, PlayScope.SURAH, PlayScope.PAGE)
+    val scopes = PlayScope.entries
 
     private val prefs = context.getSharedPreferences("recitation", Context.MODE_PRIVATE)
     private val _playing = MutableStateFlow<Playing?>(null)
@@ -54,7 +54,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
     private val _reciterId = MutableStateFlow(
         prefs.getString("reciterId", null)?.takeIf { id -> reciters.any { it.id == id } } ?: reciters.first().id,
     )
-    private val _scope = MutableStateFlow(prefs.getInt("scope", 0).coerceIn(0, 2))
+    private val _scope = MutableStateFlow(prefs.getInt("scope", 0).coerceIn(0, PlayScope.entries.lastIndex))
     private val _repeatEach = MutableStateFlow(prefs.getInt("repeatEach", 1).coerceAtLeast(1))
     private val _rounds = MutableStateFlow(prefs.getInt("rounds", 1).coerceAtLeast(0)) // 0 = nonstop
 
@@ -98,6 +98,12 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
 
     /** Start reciting at [surah]:[ayah], using the current reciter and repeat settings. */
     fun play(surah: Int, ayah: Int) = play(surah, ayah, again = false)
+
+    /** Recite from [surah]:[ayah] to the end of [scope] — a ḥizb, say — which becomes the setting. */
+    fun play(surah: Int, ayah: Int, scope: PlayScope) {
+        setScope(scopes.indexOf(scope))
+        play(surah, ayah)
+    }
 
     /** [again]: going round once more without stopping, so the passes keep counting. */
     private fun play(surah: Int, ayah: Int, again: Boolean) {
@@ -145,7 +151,7 @@ class RecitationController(private val context: Context, private val sdk: Mushaf
 
     /** A new voice: start the āyah being recited again, in it. */
     fun setReciter(id: String) = update(_reciterId, id, restartAyah = true) { putString("reciterId", it) }
-    fun setScope(i: Int) = update(_scope, i.coerceIn(0, 2)) { putInt("scope", it) }
+    fun setScope(i: Int) = update(_scope, i.coerceIn(0, scopes.lastIndex)) { putInt("scope", it) }
     fun setRepeatEach(n: Int) = update(_repeatEach, n.coerceAtLeast(1)) { putInt("repeatEach", it) }
     fun setRounds(n: Int) = update(_rounds, n.coerceAtLeast(0)) { putInt("rounds", it) }
 

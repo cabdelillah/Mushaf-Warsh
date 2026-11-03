@@ -21,15 +21,18 @@ data class Division(val number: Int, val surah: Int, val ayah: Int, val offset: 
 
 /** The names a Maghribi reader uses for the places within a ḥizb. */
 object DivisionNames {
+    /** How the app writes a number (Western or Arabic-Indic digits, as the reader chose). */
+    var digits: (Int) -> String = { it.toString() }
+
     /** Where in its ḥizb an eighth begins: «الحزب», «الثمن», «الربع», «ثلاثة أثمان», «النصف»… */
     fun eighth(eighth: Int): String = EIGHTHS[(eighth - 1).coerceIn(0, 7)]
 
     /** «الحزب 14 · الربع» — or «الحزب 14» at its start. */
     fun place(d: Division): String =
-        if (d.startsHizb) "الحزب ${d.hizb}" else "الحزب ${d.hizb} · ${eighth(d.eighth)}"
+        if (d.startsHizb) hizb(d.hizb) else "${hizb(d.hizb)} · ${eighth(d.eighth)}"
 
-    fun juz(n: Int): String = "الجزء $n"
-    fun hizb(n: Int): String = "الحزب $n"
+    fun juz(n: Int): String = "الجزء ${digits(n)}"
+    fun hizb(n: Int): String = "الحزب ${digits(n)}"
 
     private val EIGHTHS = listOf(
         "الحزب", "الثمن", "الربع", "ثلاثة أثمان", "النصف", "خمسة أثمان", "ثلاثة أرباع", "سبعة أثمان",

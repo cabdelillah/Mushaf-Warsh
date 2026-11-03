@@ -23,6 +23,8 @@ android {
     // The muṣḥaf's pages, shipped so the book reads with no connection (tools/make-pages.py; KFGQPC
     // content, local only). A build without them fetches pages as they're read.
     sourceSets.getByName("main").assets.srcDir("../rendering-assets/kfgqpc/app")
+    // Reciter photos with no free licence, as reciters/<id>.jpg (local only).
+    sourceSets.getByName("main").assets.srcDir("../rendering-assets/local")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

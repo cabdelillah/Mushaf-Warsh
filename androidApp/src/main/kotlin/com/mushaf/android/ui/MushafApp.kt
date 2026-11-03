@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,6 +87,7 @@ sealed interface Screen {
     data object Mutun : Screen
     data class Matn(val category: Int) : Screen
     data object Downloads : Screen
+    data object Settings : Screen
     data object Search : Screen
     data class Ahzab(val hizb: Int) : Screen
 }
@@ -120,8 +122,9 @@ fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? 
         Screen.Mutun -> MutunScreen(sdk, open, back)
         is Screen.Matn -> MatnScreen(sdk, screen.category, back)
         Screen.Downloads -> DownloadsScreen(sdk, back)
+        Screen.Settings -> SettingsScreen(sdk, recitation, back)
         Screen.Search -> SearchScreen(sdk, open, back)
-        is Screen.Ahzab -> AhzabScreen(sdk, screen.hizb, open, back)
+        is Screen.Ahzab -> AhzabScreen(sdk, recitation, screen.hizb, open, back)
     }
 }
 
@@ -150,50 +153,6 @@ private fun NavRow(icon: ImageVector, label: String, onClick: () -> Unit) {
     )
 }
 
-/** Light, dark, or following the phone. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AppearanceRow() {
-    val context = LocalContext.current
-    val mode by Appearance.mode.collectAsState()
-    val options = listOf(ThemeMode.SYSTEM to "تلقائي", ThemeMode.LIGHT to "فاتح", ThemeMode.DARK to "داكن")
-    ListItem(
-        headlineContent = { Text("المظهر", style = MaterialTheme.typography.titleMedium) },
-        leadingContent = { Icon(Icons.Filled.Contrast, null, tint = Palette.accent) },
-        supportingContent = {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                options.forEachIndexed { i, (value, label) ->
-                    SegmentedButton(
-                        selected = mode == value,
-                        onClick = { Appearance.set(context, value) },
-                        shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                        icon = {},
-                    ) { Text(label) }
-                }
-            }
-        },
-    )
-    // Where the āyah and its tafsīr open beside the book, in landscape and on tablets.
-    val side by Appearance.panelSide.collectAsState()
-    val sides = listOf(PanelSide.RIGHT to "يمين", PanelSide.LEFT to "يسار")
-    ListItem(
-        headlineContent = { Text("موضع لوحة الآية والتفسير", style = MaterialTheme.typography.titleMedium) },
-        supportingContent = { Text("بجانب المصحف، في الوضع الأفقي وعلى الأجهزة اللوحية", color = Palette.muted) },
-        trailingContent = {
-            SingleChoiceSegmentedButtonRow {
-                sides.forEachIndexed { i, (value, label) ->
-                    SegmentedButton(
-                        selected = side == value,
-                        onClick = { Appearance.setPanelSide(context, value) },
-                        shape = SegmentedButtonDefaults.itemShape(i, sides.size),
-                        icon = {},
-                    ) { Text(label) }
-                }
-            }
-        },
-    )
-}
-
 /** The three ways into the book from the index. */
 private enum class IndexTab(val label: String) { SURAHS("السور"), AJZA("الأجزاء"), AHZAB("الأحزاب") }
 
@@ -207,6 +166,7 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
     val current = rememberCurrentEighth(sdk)
     val openJuz = rememberOpenCards(current, perCard = 16)
     val openHizb = rememberOpenCards(current, perCard = 8)
+    val listen = remember(recitation, open) { recitation.listen(open) }
     Rtl {
         Scaffold(topBar = { Bar("ورش") }) { padding ->
             LazyColumn(contentPadding = padding) {
@@ -219,7 +179,7 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
                 item { NavRow(Icons.Filled.Bookmarks, "العلامات") { open(Screen.Bookmarks) } }
                 item { NavRow(Icons.AutoMirrored.Filled.LibraryBooks, "متون التجويد والقراءات") { open(Screen.Mutun) } }
                 item { NavRow(Icons.Filled.Download, "التنزيلات: المصحف والتلاوات والتفاسير") { open(Screen.Downloads) } }
-                item { AppearanceRow() }
+                item { NavRow(Icons.Filled.Settings, "الإعدادات") { open(Screen.Settings) } }
                 item {
                     PrimaryTabRow(selectedTabIndex = tab.ordinal, containerColor = Color.Transparent,
                         contentColor = Palette.accent, modifier = Modifier.padding(top = 8.dp)) {
@@ -232,8 +192,8 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
                 }
                 when (tab) {
                     IndexTab.SURAHS -> surahItems(sdk, surahs, open)
-                    IndexTab.AJZA -> divisions?.let { ajzaItems(it, current, openJuz, open) }
-                    IndexTab.AHZAB -> divisions?.let { ahzabItems(it, current, openHizb, open) }
+                    IndexTab.AJZA -> divisions?.let { ajzaItems(it, current, openJuz, open, listen) }
+                    IndexTab.AHZAB -> divisions?.let { ahzabItems(it, current, openHizb, open, listen) }
                 }
             }
         }
@@ -355,6 +315,7 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
     val now = playing
     val lastPage = remember { ReadingPosition.page(context) }
     val lastPlace = remember(lastPage) { sdk.divisionOfPage(lastPage)?.let(DivisionNames::place) }
+    val reciter = recitation.shownReciter()
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Green,
@@ -365,7 +326,7 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (now != null) {
-                ReciterAvatar(recitation.reciter, 40.dp)
+                ReciterAvatar(reciter, 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     val surah = remember(now.surah) { sdk.surahs().firstOrNull { it.number == now.surah }?.nameArabic ?: "" }

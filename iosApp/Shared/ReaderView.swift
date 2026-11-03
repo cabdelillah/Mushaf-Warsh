@@ -5,7 +5,9 @@ import Shared
 // MARK: - Helpers
 
 /// Show numbers in Arabic-Indic digits (٠١٢…) instead of Western ones — to become a setting.
-var arabicIndicDigits = false
+/// Numbers in Arabic-Indic digits (٠١٢…) rather than Western ones: chosen in the settings.
+var arabicIndicDigits: Bool { UserDefaults.standard.bool(forKey: arabicDigitsKey) }
+let arabicDigitsKey = "arabicDigits"
 
 /// A number as the app shows it: Western digits unless `arabicIndicDigits`.
 func numeral(_ n: Int) -> String {
@@ -50,11 +52,11 @@ struct ReaderView: View {
     @State private var current: Int?           // the eighth being read, marked in the ajzāʾ and aḥzāb
     @State private var openJuz: Set<Int> = []   // the cards open in the ajzāʾ and aḥzāb
     @State private var openHizb: Set<Int> = []
-    @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
-    @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
+    /// Numbers are drawn as plain strings: the index redraws when the digits setting changes.
+    @AppStorage(arabicDigitsKey) private var arabicDigits = false
 
     /// Open the book where the reader left off — at al-Fātiḥa the first time; back leads to the
-    /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` / `-openAt P:S:A` / `-index TAB` open somewhere else (for testing).
+    /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` / `-openSettings` / `-openAt P:S:A` / `-index TAB` open somewhere else (for testing).
     private static func launchPath() -> [Route] {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
@@ -62,6 +64,7 @@ struct ReaderView: View {
             return [.book(p)]
         }
         if args.contains("-openBookmarks") { return [.bookmarks] }
+        if args.contains("-openSettings") { return [.settings] }
         if args.contains("-index") { return [] }
         // `-openAt P:S:A`: page P, as from the aḥzāb, with S:A lit up.
         if let i = args.firstIndex(of: "-openAt"), i + 1 < args.count {
@@ -120,21 +123,8 @@ struct ReaderView: View {
                     NavigationLink(value: Route.downloads) {
                         Label("التنزيلات: المصحف والتلاوات والتفاسير", systemImage: "arrow.down.circle")
                     }
-                }
-                Section("المظهر") {
-                    Picker("المظهر", selection: $appearance) {
-                        ForEach(ThemeMode.allCases) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    // Where the āyah and its tafsīr open beside the book (Mac, iPad).
-                    LabeledContent("موضع لوحة الآية والتفسير") {
-                        Picker("موضع لوحة الآية والتفسير", selection: $panelSide) {
-                            ForEach(PanelSide.allCases) { Text($0.label).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(maxWidth: 160)
+                    NavigationLink(value: Route.settings) {
+                        Label("الإعدادات", systemImage: "gearshape")
                     }
                 }
                 // The three ways into the book: by sūrah, juzʾ or ḥizb.
@@ -147,10 +137,19 @@ struct ReaderView: View {
                 }
                 switch indexTab {
                 case .surahs: surahSection
-                case .ajza: if let divisions { AjzaSections(data: divisions, current: current, expanded: $openJuz, open: { path.append($0) }) }
-                case .ahzab: if let divisions { AhzabSections(data: divisions, current: current, expanded: $openHizb, open: { path.append($0) }) }
+                case .ajza:
+                    if let divisions {
+                        AjzaSections(data: divisions, current: current, expanded: $openJuz, open: { path.append($0) },
+                                     listen: listen(player, open: { path.append($0) }))
+                    }
+                case .ahzab:
+                    if let divisions {
+                        AhzabSections(data: divisions, current: current, expanded: $openHizb, open: { path.append($0) },
+                                      listen: listen(player, open: { path.append($0) }))
+                    }
                 }
             }
+            .id(arabicDigits)
             .onChange(of: indexTab) { _, tab in
                 if tab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
@@ -172,6 +171,7 @@ struct ReaderView: View {
                 case .matn(let c): MatnView(sdk: sdk, category: c)
                 case .downloads: DownloadsView(sdk: sdk)
                 case .search: SearchView(sdk: sdk)
+                case .settings: SettingsView(sdk: sdk)
                 }
             }
         }
@@ -304,6 +304,7 @@ enum Route: Hashable {
     case matn(Int32)
     case downloads
     case search
+    case settings
 }
 
 // MARK: - Book: pages turn like an Arabic book
@@ -314,6 +315,9 @@ struct BookView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
     @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
+    // Read so the book redraws when they change in the settings.
+    @AppStorage(PaperTone.storageKey) private var paperSetting = PaperTone.white.rawValue
+    @AppStorage(NightStyle.storageKey) private var nightSetting = NightStyle.bold.rawValue
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -693,7 +697,7 @@ struct BookView: View {
                        glow: glowing ? glow : nil,
                        onTap: { withAnimation(.easeInOut(duration: 0.25)) { chrome.toggle() } })
         } else {
-            (scheme == .dark ? Night.paper : Color(white: 0.97)).frame(width: size.width, height: size.height) // blank paper
+            (scheme == .dark ? Night.paper : PaperTone.current.paper(0.97)).frame(width: size.width, height: size.height) // blank paper
         }
     }
 
@@ -763,7 +767,7 @@ struct BookView: View {
     #endif
 
     private func paper(_ size: CGSize) -> some View {
-        (scheme == .dark ? Night.paper : Color(white: 0.96)).frame(width: size.width, height: size.height)
+        (scheme == .dark ? Night.paper : PaperTone.current.paper(0.96)).frame(width: size.width, height: size.height)
     }
 
     /// Soft shadow in the gutter where the two pages meet.
@@ -985,17 +989,22 @@ final class PageImages: ObservableObject {
     }
 
     /// The night copy of what a page view shows ([showing]), once made.
-    func night(_ key: String) -> CGImage? { nights[key] }
+    /// A page's night copy is kept per night style: changing it makes new ones.
+    private static func nightKey(_ key: String) -> String { key + "#" + NightStyle.current.rawValue }
 
-    /// Make the night copy of [image] (shown under [key]) in the background: the shared night tone,
+    func night(_ key: String) -> CGImage? { nights[Self.nightKey(key)] }
+
+    /// Make the night copy of [image] (shown under [key]) in the background: the chosen night tone,
     /// with the ink's strokes weighted so they don't thin out on dark paper.
     func darken(_ key: String, _ image: CGImage) {
+        let key = Self.nightKey(key)
         guard nights[key] == nil, !laying.contains("night " + key) else { return }
         laying.insert("night " + key)
+        let tone = Night.tone
         Task {
             let night = await Task.detached(priority: .userInitiated) { () -> CGImage? in
                 guard let pixels = PageBuffers.pixels(of: image) else { return nil }
-                let dark = PagePixels.shared.darken(data: pixels, tone: Night.tone)
+                let dark = PagePixels.shared.darken(data: pixels, tone: tone)
                 return PageBuffers.image(from: dark, width: image.width, height: image.height)
             }.value
             laying.remove("night " + key)
@@ -1161,6 +1170,9 @@ struct MushafPage: View {
     @Environment(\.colorScheme) private var scheme
     /// Long enough on this page to show what's there rather than wait for better.
     @State private var waited = false
+    // Read so the page redraws when they change in the settings.
+    @AppStorage(PaperTone.storageKey) private var paperSetting = PaperTone.white.rawValue
+    @AppStorage(NightStyle.storageKey) private var nightSetting = NightStyle.bold.rawValue
 
     private var boxes: [GlyphBox] { sdk.glyphsForPage(page: Int32(page)) }
     private var night: Bool { scheme == .dark }
@@ -1207,8 +1219,9 @@ struct MushafPage: View {
         // Until it's laid out, a page shows plain paper rather than its printed shape (whose lines
         // would then jump apart) — unless that takes a while.
         let ready = day != nil && (waited || !images.awaitsLayout(page, aspect: size.width / size.height))
+        let paperTone = PaperTone(rawValue: paperSetting) ?? .white
         ZStack(alignment: .topLeading) {
-            night ? Night.paper : Color(white: 0.98)
+            night ? Night.paper : paperTone.paper(0.98)
             if ready, let cg = nightCopy ?? day {
                 Image(decorative: cg, scale: 1)
                     .resizable()
@@ -1216,9 +1229,11 @@ struct MushafPage: View {
                     // Until its night copy is made, a night page is the day page inverted with its
                     // hues turned back round — close, just without the heavier strokes.
                     .colorInvert(night && nightCopy == nil)
+                    // By day on sepia paper: the page multiplied by the paper's colour.
+                    .colorMultiply(night ? .white : paperTone.multiply)
                     .frame(width: f.w, height: f.h)
                     .offset(x: f.ox, y: f.oy)
-                    .task(id: night ? showing : "") {
+                    .task(id: night ? showing + nightSetting : "") {
                         if night, nightCopy == nil, let day { images.darken(showing, day) }
                     }
                     .transition(.opacity)

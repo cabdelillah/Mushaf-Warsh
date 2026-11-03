@@ -35,8 +35,11 @@ data class Reciter(
  */
 data class ReciterPhoto(val url: String, val faceY: Float = 0.4f)
 
-/** How far to keep reciting from the starting āyah. */
-enum class PlayScope { CONTINUOUS, SURAH, PAGE }
+/**
+ * How far to keep reciting from the starting āyah: to the end of the Qur'an, the sūrah, the page,
+ * or the juzʾ, ḥizb, quarter or eighth it's in. (Saved by position: add new ones at the end.)
+ */
+enum class PlayScope { CONTINUOUS, SURAH, PAGE, JUZ, HIZB, QUARTER, EIGHTH }
 
 /** One step of a recitation: an āyah, the page it sits on, and where to stream it from. */
 data class RecitationItem(

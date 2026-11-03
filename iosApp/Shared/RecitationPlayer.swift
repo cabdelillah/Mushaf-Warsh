@@ -31,8 +31,9 @@ final class RecitationPlayer: ObservableObject {
     @Published private(set) var rounds: Int          // whole passage N times; 0 = nonstop
 
     let reciters: [Reciter]
-    /// How far a recitation runs: to the end of the Qur'an, the sūrah, or the page.
-    let scopes: [PlayScope] = [.continuous, .surah, .page]
+    /// How far a recitation runs: to the end of the Qur'an, the sūrah, the page, or the juzʾ,
+    /// ḥizb, quarter or eighth (saved by position).
+    static let scopes: [PlayScope] = [.continuous, .surah, .page, .juz, .hizb, .quarter, .eighth]
     var isRepeating: Bool { repeatEach > 1 || rounds != 1 }
 
     private let sdk: MushafSdk
@@ -73,7 +74,7 @@ final class RecitationPlayer: ObservableObject {
         let saved = UserDefaults.standard.string(forKey: Self.reciterKey)
         reciterId = reciters.contains { $0.id == saved } ? saved! : (reciters.first?.id ?? "")
         let defaults = UserDefaults.standard
-        scopeIndex = min(max(defaults.integer(forKey: Self.scopeKey), 0), 2)
+        scopeIndex = min(max(defaults.integer(forKey: Self.scopeKey), 0), Self.scopes.count - 1)
         repeatEach = max(defaults.integer(forKey: Self.repeatEachKey), 1)
         rounds = defaults.object(forKey: Self.roundsKey) == nil ? 1 : max(defaults.integer(forKey: Self.roundsKey), 0)
         surahNames = Dictionary(sdk.surahs().map { ($0.number, $0.nameArabic) }, uniquingKeysWith: { a, _ in a })
@@ -112,7 +113,7 @@ final class RecitationPlayer: ObservableObject {
         passageStart = ref
         active = reciter
         // A nonstop loop needs only one round in the list; the end wraps back to the start.
-        items = sdk.playlist(surah: ref.surah, ayah: ref.ayah, scope: scopes[scopeIndex],
+        items = sdk.playlist(surah: ref.surah, ayah: ref.ayah, scope: Self.scopes[scopeIndex],
                              reciterId: reciterId, repeatEach: Int32(repeatEach),
                              rounds: Int32(max(rounds, 1)))
         index = 0
@@ -138,7 +139,13 @@ final class RecitationPlayer: ObservableObject {
         if isPaused { resume() } else { pause() }
     }
 
-    func setScope(_ i: Int) { update(&scopeIndex, to: min(max(i, 0), 2), key: Self.scopeKey) }
+    func setScope(_ i: Int) { update(&scopeIndex, to: min(max(i, 0), Self.scopes.count - 1), key: Self.scopeKey) }
+
+    /// Recite from `ref` to the end of `scope` — a ḥizb, say — which becomes the setting.
+    func play(from ref: AyahRef, scope: PlayScope) {
+        setScope(Self.scopes.firstIndex(of: scope) ?? scopeIndex)
+        play(from: ref)
+    }
     func setRepeatEach(_ n: Int) { update(&repeatEach, to: max(n, 1), key: Self.repeatEachKey) }
     func setRounds(_ n: Int) { update(&rounds, to: max(n, 0), key: Self.roundsKey) }
 
@@ -170,13 +177,13 @@ final class RecitationPlayer: ObservableObject {
         guard let reciter = active else { return }
         let from = passageStart ?? now.ref
         let passes = max(rounds, 1)
-        var list = sdk.playlist(surah: from.surah, ayah: from.ayah, scope: scopes[scopeIndex],
+        var list = sdk.playlist(surah: from.surah, ayah: from.ayah, scope: Self.scopes[scopeIndex],
                                 reciterId: reciter.id, repeatEach: Int32(repeatEach), rounds: Int32(passes))
         var at = Int(sdk.playlistPosition(items: list, surah: now.ref.surah, ayah: now.ref.ayah,
                                           repeat: Int32(now.repeatIndex), round: Int32(now.round - loops),
                                           repeatEach: Int32(repeatEach), rounds: Int32(passes)))
         if at < 0 {
-            list = sdk.playlist(surah: now.ref.surah, ayah: now.ref.ayah, scope: scopes[scopeIndex],
+            list = sdk.playlist(surah: now.ref.surah, ayah: now.ref.ayah, scope: Self.scopes[scopeIndex],
                                 reciterId: reciter.id, repeatEach: Int32(repeatEach), rounds: Int32(passes))
             at = min(max(now.repeatIndex, 1), repeatEach) - 1
             passageStart = now.ref

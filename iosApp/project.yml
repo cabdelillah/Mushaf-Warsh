@@ -34,6 +34,9 @@ targets:
       # The muṣḥaf's pages, so the book reads with no connection (tools/make-pages.py; local only).
       - path: ../rendering-assets/kfgqpc/app/pages
         type: folder
+      # Reciter photos with no free licence, as reciters/<id>.jpg (local only).
+      - path: ../rendering-assets/local/reciters
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mushaf.ios
@@ -57,6 +60,9 @@ targets:
       - Resources
       # The muṣḥaf's pages, so the book reads with no connection (tools/make-pages.py; local only).
       - path: ../rendering-assets/kfgqpc/app/pages
+        type: folder
+      # Reciter photos with no free licence, as reciters/<id>.jpg (local only).
+      - path: ../rendering-assets/local/reciters
         type: folder
     settings:
       base:

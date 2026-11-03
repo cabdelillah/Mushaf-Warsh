@@ -14,8 +14,10 @@ struct RecitationSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var palette: Palette { .of(scheme) }
-    private static let scopeLabels = ["المصحف", "السورة", "الصفحة"]
-    private static let scopeEnds = ["حتى نهاية المصحف", "حتى نهاية السورة", "حتى نهاية الصفحة"]
+    /// The labels of `RecitationPlayer.scopes`, in order.
+    private static let scopeLabels = ["المصحف", "السورة", "الصفحة", "الجزء", "الحزب", "الربع", "الثمن"]
+    /// How far, in two rows: the muṣḥaf, sūrah and page; then its parts, juzʾ to eighth.
+    private static let scopeRows = [0..<3, 3..<7]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -38,11 +40,15 @@ struct RecitationSheet: View {
                 .padding(.horizontal, 16)
             }
 
-            Picker("المدى", selection: Binding(get: { player.scopeIndex }, set: { player.setScope($0) })) {
-                ForEach(Self.scopeLabels.indices, id: \.self) { Text(Self.scopeLabels[$0]).tag($0) }
+            VStack(spacing: 6) {
+                ForEach(Self.scopeRows, id: \.lowerBound) { row in
+                    Picker("المدى", selection: Binding(get: { player.scopeIndex }, set: { player.setScope($0) })) {
+                        ForEach(row, id: \.self) { Text(Self.scopeLabels[$0]).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             .padding(.horizontal, 20)
 
             HStack(spacing: 10) {
@@ -82,7 +88,7 @@ struct RecitationSheet: View {
         case 1: nil
         default: "ويُعاد المقطع \(timesLabel(player.rounds))"
         }
-        return [each, passage, Self.scopeEnds[player.scopeIndex]].compactMap { $0 }.joined(separator: "، ")
+        return [each, passage, "حتى نهاية \(Self.scopeLabels[player.scopeIndex])"].compactMap { $0 }.joined(separator: "، ")
     }
 
     /// What's reciting now, in one slim strip: the āyah, the reciter, the repeats, and the controls.
@@ -233,7 +239,8 @@ private extension String {
     var hashValueStable: Int { unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) } }
 }
 
-/// Reciter portraits ([Reciter.photo]), downloaded once and kept in Application Support.
+/// Reciter portraits: a photo shipped in the app as `reciters/<id>.jpg` if there is one, else the
+/// reciter's [Reciter.photo] downloaded once and kept in Application Support.
 @MainActor
 final class ReciterPhotos: ObservableObject {
     static let shared = ReciterPhotos()
@@ -243,6 +250,12 @@ final class ReciterPhotos: ObservableObject {
     func photo(_ reciter: Reciter) -> CGImage? { photos[reciter.id] }
 
     func want(_ reciter: Reciter) {
+        if photos[reciter.id] == nil, let shipped = Bundle.main.url(forResource: reciter.id, withExtension: "jpg", subdirectory: "reciters"),
+           let source = CGImageSourceCreateWithURL(shipped as CFURL, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            photos[reciter.id] = image
+            return
+        }
         guard let url = reciter.photo.flatMap({ URL(string: $0.url) }), !tried.contains(reciter.id) else { return }
         tried.insert(reciter.id)
         let id = reciter.id
