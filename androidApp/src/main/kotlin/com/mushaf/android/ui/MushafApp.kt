@@ -188,8 +188,7 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
     val surahs = remember { sdk.surahs() }
     var tab by rememberSaveable { mutableStateOf(IndexTab.SURAHS) }
     val divisions = rememberDivisions(sdk)
-    val openJuz = remember { mutableStateListOf<Int>() }
-    val openHizb = remember { mutableStateListOf<Int>() }
+    val current = rememberCurrentEighth(sdk)
     Rtl {
         Scaffold(topBar = { Bar("ورش") }) { padding ->
             LazyColumn(contentPadding = padding) {
@@ -215,8 +214,8 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
                 }
                 when (tab) {
                     IndexTab.SURAHS -> surahItems(sdk, surahs, open)
-                    IndexTab.AJZA -> divisions?.let { ajzaItems(it, openJuz, open) }
-                    IndexTab.AHZAB -> divisions?.let { ahzabItems(it, openHizb, open) }
+                    IndexTab.AJZA -> divisions?.let { ajzaItems(it, current, open) }
+                    IndexTab.AHZAB -> divisions?.let { ahzabItems(it, current, open) }
                 }
             }
         }

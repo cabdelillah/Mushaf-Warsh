@@ -1,38 +1,39 @@
 package com.mushaf.android.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mushaf.android.data.ReadingPosition
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.Division
 import com.mushaf.shared.domain.DivisionNames
@@ -64,44 +65,36 @@ fun rememberDivisions(sdk: MushafSdk): DivisionsData? {
 /** Opening the book at an eighth: its page, the āyah it begins in glowing for a moment. */
 fun Division.screen(): Screen = Screen.Book(page, glow = AyahRef(surah, ayah, page))
 
+/** The eighth (0–479) the reader is in: that of the page last read. */
+@Composable
+fun rememberCurrentEighth(sdk: MushafSdk): Int? {
+    val context = LocalContext.current
+    return remember { sdk.divisionOfPage(ReadingPosition.page(context))?.number }
+}
+
 /**
- * «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each ḥizb opening onto its eighths — quarters and
- * halves in the accent colour, the eighths between them quieter. [expanded] holds the open aḥzāb.
+ * «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card — its opening words, sūrah and page —
+ * with a strip of its 8 eighths to open the book at any of them. The ḥizb being read stands out,
+ * its strip filled up to the eighth the reader is in.
  */
-fun LazyListScope.ahzabItems(data: DivisionsData, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit) {
+fun LazyListScope.ahzabItems(data: DivisionsData, current: Int?, open: (Screen) -> Unit) {
     for (juz in 1..30) {
         item(key = "juz-$juz") { JuzHeading(juz) }
         for (hizb in juz * 2 - 1..juz * 2) {
-            val first = (hizb - 1) * 8
             item(key = "hizb-$hizb") {
-                val isOpen = hizb in expanded
-                DivisionRow(data, data.all[first], DivisionNames.hizb(hizb), open, expanded = isOpen) {
-                    if (isOpen) expanded.remove(hizb) else expanded.add(hizb)
-                }
-            }
-            if (hizb in expanded) {
-                items(data.all.subList(first + 1, first + 8), key = { "eighth-${it.number}" }) { d ->
-                    DivisionRow(data, d, DivisionNames.eighth(d.eighth), open, nested = true)
-                }
+                val first = (hizb - 1) * 8
+                DivisionCard(data, DivisionNames.hizb(hizb), first until first + 8, current, open)
             }
         }
     }
 }
 
-/** «الأجزاء»: the 30 ajzāʾ, each opening onto its two aḥzāb. */
-fun LazyListScope.ajzaItems(data: DivisionsData, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit) {
+/** «الأجزاء»: the 30 ajzāʾ as cards, each with a strip of its 16 eighths — its two aḥzāb side by side. */
+fun LazyListScope.ajzaItems(data: DivisionsData, current: Int?, open: (Screen) -> Unit) {
     for (juz in 1..30) {
         item(key = "juz-$juz") {
-            val isOpen = juz in expanded
-            DivisionRow(data, data.all[(juz - 1) * 16], DivisionNames.juz(juz), open, expanded = isOpen) {
-                if (isOpen) expanded.remove(juz) else expanded.add(juz)
-            }
-        }
-        if (juz in expanded) {
-            item(key = "juz-$juz-second") {
-                // The juzʾ opens with its first ḥizb; its second is the one to show beneath it.
-                DivisionRow(data, data.all[(juz - 1) * 16 + 8], DivisionNames.hizb(juz * 2), open, nested = true)
-            }
+            val first = (juz - 1) * 16
+            DivisionCard(data, DivisionNames.juz(juz), first until first + 16, current, open)
         }
     }
 }
@@ -110,13 +103,13 @@ fun LazyListScope.ajzaItems(data: DivisionsData, expanded: SnapshotStateList<Int
 @Composable
 fun AhzabScreen(sdk: MushafSdk, hizb: Int, open: (Screen) -> Unit, onBack: () -> Unit) {
     val data = rememberDivisions(sdk)
-    val expanded = remember { mutableStateListOf(hizb) }
-    // At the heading of the ḥizb's juzʾ: a heading and two aḥzāb for each juzʾ above (all closed).
+    val current = rememberCurrentEighth(sdk)
+    // At the heading of the ḥizb's juzʾ: a heading and two aḥzāb for each juzʾ above.
     val state = rememberLazyListState(initialFirstVisibleItemIndex = 3 * ((hizb - 1) / 2))
     Rtl {
         Scaffold(topBar = { Bar("الأحزاب", onBack) }) { padding ->
             LazyColumn(state = state, contentPadding = padding) {
-                if (data != null) ahzabItems(data, expanded, open)
+                if (data != null) ahzabItems(data, current, open)
             }
         }
     }
@@ -125,62 +118,90 @@ fun AhzabScreen(sdk: MushafSdk, hizb: Int, open: (Screen) -> Unit, onBack: () ->
 @Composable
 private fun JuzHeading(juz: Int) {
     Text(
-        DivisionNames.juz(juz), color = Palette.accent, style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+        DivisionNames.juz(juz), color = Palette.muted, style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
     )
 }
 
 /**
- * One place to open the book at: its name, the words it begins with, the sūrah and page. Aḥzāb and
- * ajzāʾ have a toggle for what lies within them ([onToggle]); a row [nested] under one is indented.
+ * A ḥizb or a juzʾ: its name, sūrah and page, and opening words — tap to open the book there — over a
+ * strip of its [eighths], one cell each, to open the book at any of them. Quarters (and the half)
+ * are the darker cells; the cells already read in the ḥizb being read are filled, its current one gold.
  */
 @Composable
-private fun DivisionRow(
-    data: DivisionsData,
-    d: Division,
-    title: String,
-    open: (Screen) -> Unit,
-    nested: Boolean = false,
-    expanded: Boolean = false,
-    onToggle: (() -> Unit)? = null,
-) {
+private fun DivisionCard(data: DivisionsData, title: String, eighths: IntRange, current: Int?, open: (Screen) -> Unit) {
     val warsh = rememberWarshFont()
-    // Within a ḥizb, the quarters and the half stand out; the eighths between are quieter.
-    val strong = !nested || d.startsQuarter
-    Row(
+    val start = data.all[eighths.first]
+    val here = current != null && current in eighths
+    val shape = RoundedCornerShape(14.dp)
+    Column(
         Modifier
             .fillMaxWidth()
-            .clickable { open(d.screen()) }
-            .padding(start = if (nested) 40.dp else 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(shape)
+            .background(if (here) Gold.copy(alpha = 0.12f) else Palette.tint.copy(alpha = 0.35f))
+            .border(if (here) 1.5.dp else 0.5.dp, if (here) Gold else Palette.muted.copy(alpha = 0.25f), shape)
+            .clickable { open(start.screen()) }
+            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    color = if (strong) Palette.accent else Palette.muted,
-                    fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Normal,
-                    style = if (nested) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "سورة ${data.surahNames[d.surah] ?: ""} · صفحة ${numeral(d.page)}",
-                    color = Palette.muted, style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Palette.accent, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+            if (here) {
+                Text("  ·  أنت هنا", color = Gold, style = MaterialTheme.typography.labelMedium)
             }
             Text(
-                data.openings.getOrNull(d.number).orEmpty(),
-                fontFamily = warsh, fontSize = if (nested) 17.sp else 19.sp, color = Palette.ink,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                "سورة ${data.surahNames[start.surah] ?: ""} · صفحة ${numeral(start.page)}",
+                color = Palette.muted, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
         }
-        if (onToggle != null) {
-            IconButton(onClick = onToggle) {
-                Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (expanded) "إخفاء" else "التفاصيل",
-                    tint = Palette.muted)
+        Text(
+            data.openings.getOrNull(start.number).orEmpty(),
+            fontFamily = warsh, fontSize = 19.sp, color = Palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+        )
+        EighthStrip(data, eighths, current, open)
+    }
+}
+
+/**
+ * One cell per eighth, right to left as the muṣḥaf runs, with the quarter names under the cells
+ * they begin at (a juzʾ's strip names its two aḥzāb instead).
+ */
+@Composable
+private fun EighthStrip(data: DivisionsData, eighths: IntRange, current: Int?, open: (Screen) -> Unit) {
+    val gap = if (eighths.count() > 8) 2.dp else 3.dp
+    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+        for (n in eighths) {
+            val d = data.all[n]
+            val color = when {
+                current == null || current !in eighths -> Palette.accent.copy(alpha = if (d.startsQuarter) 0.30f else 0.14f)
+                n < current -> Palette.accent.copy(alpha = if (d.startsQuarter) 1f else 0.7f)
+                n == current -> Gold
+                else -> Palette.accent.copy(alpha = if (d.startsQuarter) 0.30f else 0.14f)
+            }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(color)
+                    .clickable { open(d.screen()) }
+                    .semantics { contentDescription = "${DivisionNames.place(d)} · صفحة ${d.page}" },
+            )
+        }
+    }
+    Row(Modifier.padding(top = 4.dp)) {
+        if (eighths.count() > 8) {
+            for (h in listOf(eighths.first / 8 + 1, eighths.first / 8 + 2)) {
+                Text(DivisionNames.hizb(h), color = Palette.muted, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.weight(1f))
+            }
+        } else {
+            for (e in listOf(1, 3, 5, 7)) {
+                Text(if (e == 7) "ثلاثة أرباع" else DivisionNames.eighth(e), color = Palette.muted,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, modifier = Modifier.weight(1f))
             }
         }
     }
-    HorizontalDivider()
 }

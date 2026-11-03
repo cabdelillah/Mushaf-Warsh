@@ -47,8 +47,7 @@ struct ReaderView: View {
     @State private var path: [Route] = ReaderView.launchPath()
     @State private var indexTab = IndexTab.surahs
     @State private var divisions: DivisionsData?
-    @State private var openJuz: Set<Int> = []
-    @State private var openHizb: Set<Int> = []
+    @State private var current: Int?           // the eighth being read, marked in the ajzāʾ and aḥzāb
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
     @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
 
@@ -134,19 +133,20 @@ struct ReaderView: View {
                 }
                 switch indexTab {
                 case .surahs: surahSection
-                case .ajza: if let divisions { AjzaSections(data: divisions, expanded: $openJuz) }
-                case .ahzab: if let divisions { AhzabSections(data: divisions, expanded: $openHizb) }
+                case .ajza: if let divisions { AjzaSections(data: divisions, current: current, open: { path.append($0) }) }
+                case .ahzab: if let divisions { AhzabSections(data: divisions, current: current, open: { path.append($0) }) }
                 }
             }
             .onChange(of: indexTab) { _, tab in
                 if tab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
+            .onAppear { current = currentEighth(sdk) }
             .navigationTitle("ورش")
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .book(let p, let sel): BookView(sdk: sdk, startPage: p, select: sel)
                 case .opening(let p, let at): BookView(sdk: sdk, startPage: p, glow: at)
-                case .ahzab(let h): AhzabView(sdk: sdk, hizb: h)
+                case .ahzab(let h): AhzabView(sdk: sdk, hizb: h, open: { path.append($0) })
                 case .bookmarks: BookmarksView(sdk: sdk)
                 case .mutun: MutunListView(sdk: sdk)
                 case .matn(let c): MatnView(sdk: sdk, category: c)

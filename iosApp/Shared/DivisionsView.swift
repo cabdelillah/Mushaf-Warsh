@@ -33,56 +33,45 @@ extension Division {
     var route: Route { .opening(Int(page), AyahRef(surah: surah, ayah: ayah, page: page)) }
 }
 
-/// «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each opening onto its eighths — quarters and the
-/// half in the accent colour, the eighths between them quieter. [expanded] holds the open aḥzāb.
+/// The eighth (0–479) the reader is in: that of the page last read.
+func currentEighth(_ sdk: MushafSdk) -> Int? {
+    sdk.divisionOfPage(page: Int32(ReadingPosition.page)).map { Int($0.number) }
+}
+
+/// «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card — its opening words, sūrah and page —
+/// with a strip of its 8 eighths to open the book at any of them. The ḥizb being read stands out,
+/// its strip filled up to the eighth the reader is in.
 struct AhzabSections: View {
     let data: DivisionsData
-    @Binding var expanded: Set<Int>
+    let current: Int?
+    let open: (Route) -> Void
 
     var body: some View {
         ForEach(1...30, id: \.self) { juz in
             Section(DivisionNames.shared.juz(n: Int32(juz))) {
                 ForEach([juz * 2 - 1, juz * 2], id: \.self) { hizb in
                     let first = (hizb - 1) * 8
-                    DivisionRow(data: data, d: data.all[first], title: DivisionNames.shared.hizb(n: Int32(hizb)),
-                                expanded: expanded.contains(hizb)) { toggle(hizb) }
-                    if expanded.contains(hizb) {
-                        ForEach(first + 1..<first + 8, id: \.self) { i in
-                            let d = data.all[i]
-                            DivisionRow(data: data, d: d, title: DivisionNames.shared.eighth(eighth: d.eighth), nested: true)
-                        }
-                    }
+                    DivisionCard(data: data, title: DivisionNames.shared.hizb(n: Int32(hizb)),
+                                 eighths: first..<first + 8, current: current, open: open)
                 }
             }
             .id("juz-\(juz)")
         }
     }
-
-    private func toggle(_ hizb: Int) {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            if expanded.contains(hizb) { expanded.remove(hizb) } else { expanded.insert(hizb) }
-        }
-    }
 }
 
-/// «الأجزاء»: the 30 ajzāʾ, each opening onto its second ḥizb (the first is where the juzʾ begins).
+/// «الأجزاء»: the 30 ajzāʾ as cards, each with a strip of its 16 eighths — its two aḥzāb side by side.
 struct AjzaSections: View {
     let data: DivisionsData
-    @Binding var expanded: Set<Int>
+    let current: Int?
+    let open: (Route) -> Void
 
     var body: some View {
         Section {
             ForEach(1...30, id: \.self) { juz in
-                DivisionRow(data: data, d: data.all[(juz - 1) * 16], title: DivisionNames.shared.juz(n: Int32(juz)),
-                            expanded: expanded.contains(juz)) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if expanded.contains(juz) { expanded.remove(juz) } else { expanded.insert(juz) }
-                    }
-                }
-                if expanded.contains(juz) {
-                    DivisionRow(data: data, d: data.all[(juz - 1) * 16 + 8],
-                                title: DivisionNames.shared.hizb(n: Int32(juz * 2)), nested: true)
-                }
+                let first = (juz - 1) * 16
+                DivisionCard(data: data, title: DivisionNames.shared.juz(n: Int32(juz)),
+                             eighths: first..<first + 16, current: current, open: open)
             }
         }
     }
@@ -92,22 +81,18 @@ struct AjzaSections: View {
 struct AhzabView: View {
     let sdk: MushafSdk
     let hizb: Int
+    let open: (Route) -> Void
     @State private var data: DivisionsData?
-    @State private var expanded: Set<Int>
-
-    init(sdk: MushafSdk, hizb: Int) {
-        self.sdk = sdk
-        self.hizb = hizb
-        _expanded = State(initialValue: [hizb])
-    }
+    @State private var current: Int?
 
     var body: some View {
         ScrollViewReader { scroll in
             List {
-                if let data { AhzabSections(data: data, expanded: $expanded) }
+                if let data { AhzabSections(data: data, current: current, open: open) }
             }
             .onAppear {
                 data = DivisionsData.of(sdk)
+                current = currentEighth(sdk)
                 DispatchQueue.main.async { scroll.scrollTo("juz-\((hizb - 1) / 2 + 1)", anchor: .top) }
             }
         }
@@ -116,49 +101,92 @@ struct AhzabView: View {
     }
 }
 
-/// One place to open the book at: its name, the sūrah and page, and the words it begins with. Aḥzāb
-/// and ajzāʾ have a toggle for what lies within them; a row [nested] under one is indented.
-private struct DivisionRow: View {
+/// A ḥizb or a juzʾ: its name, sūrah and page, and opening words — tap to open the book there — over
+/// a strip of its [eighths], one cell each, to open the book at any of them. Quarters (and the half)
+/// are the darker cells; the cells already read in the ḥizb being read are filled, its current one gold.
+private struct DivisionCard: View {
     let data: DivisionsData
-    let d: Division
     let title: String
-    var nested = false
-    var expanded = false
-    var onToggle: (() -> Void)? = nil
+    let eighths: Range<Int>
+    let current: Int?
+    let open: (Route) -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let palette = Palette.of(scheme)
-        // Within a ḥizb, the quarters and the half stand out; the eighths between are quieter.
-        let strong = !nested || d.startsQuarter
-        HStack(spacing: 8) {
-            NavigationLink(value: d.route) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(nested ? .subheadline : .headline)
-                            .fontWeight(strong ? .semibold : .regular)
-                            .foregroundStyle(strong ? palette.accent : palette.muted)
-                        Text("سورة \(data.surahNames[d.surah] ?? "") · صفحة \(numeral(Int(d.page)))")
+        let start = data.all[eighths.lowerBound]
+        let here = current.map { eighths.contains($0) } ?? false
+        VStack(alignment: .leading, spacing: 0) {
+            Button { open(start.route) } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(title).font(.headline).foregroundStyle(palette.accent)
+                        if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
+                        Spacer(minLength: 8)
+                        Text("سورة \(data.surahNames[start.surah] ?? "") · صفحة \(numeral(Int(start.page)))")
                             .font(.caption).foregroundStyle(palette.muted).lineLimit(1)
                     }
-                    Text(data.openings.indices.contains(Int(d.number)) ? data.openings[Int(d.number)] : "")
-                        .font(WarshFont.postScriptName.map { .custom($0, size: nested ? 17 : 19) } ?? .system(size: nested ? 16 : 18))
+                    Text(data.openings.indices.contains(eighths.lowerBound) ? data.openings[eighths.lowerBound] : "")
+                        .font(WarshFont.postScriptName.map { .custom($0, size: 19) } ?? .system(size: 18))
+                        .foregroundStyle(palette.ink)
                         .lineLimit(1)
                 }
-                .padding(.leading, nested ? 22 : 0)
-                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            if let onToggle {
-                Button(action: onToggle) {
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .foregroundStyle(palette.muted)
-                        .frame(width: 32, height: 32)
+            .buttonStyle(.borderless)
+            .padding(.bottom, 10)
+            strip(palette)
+        }
+        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+        .background(here ? Color.mushafGold.opacity(0.12) : palette.tint.opacity(0.35),
+                    in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14)
+            .strokeBorder(here ? Color.mushafGold : palette.muted.opacity(0.25), lineWidth: here ? 1.5 : 0.5))
+        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    /// One cell per eighth, right to left as the muṣḥaf runs, with the quarter names under the cells
+    /// they begin at (a juzʾ's strip names its two aḥzāb instead).
+    @ViewBuilder
+    private func strip(_ palette: Palette) -> some View {
+        let wide = eighths.count > 8
+        HStack(spacing: wide ? 2 : 3) {
+            ForEach(eighths, id: \.self) { n in
+                let d = data.all[n]
+                Button { open(d.route) } label: {
+                    RoundedRectangle(cornerRadius: 5).fill(cellColor(n, d, palette)).frame(height: 26)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .help(expanded ? "إخفاء" : "التفاصيل")
+                .help("\(divisionPlace(d) ?? "") · صفحة \(numeral(Int(d.page)))")
+                .accessibilityLabel("\(divisionPlace(d) ?? "") · صفحة \(numeral(Int(d.page)))")
             }
         }
+        HStack(spacing: 0) {
+            if wide {
+                ForEach([eighths.lowerBound / 8 + 1, eighths.lowerBound / 8 + 2], id: \.self) { h in
+                    Text(DivisionNames.shared.hizb(n: Int32(h))).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ForEach([1, 3, 5, 7], id: \.self) { e in
+                    Text(e == 7 ? "ثلاثة أرباع" : DivisionNames.shared.eighth(eighth: Int32(e)))
+                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .font(.caption2).foregroundStyle(palette.muted)
+        .padding(.top, 4)
+    }
+
+    private func cellColor(_ n: Int, _ d: Division, _ palette: Palette) -> Color {
+        guard let current, eighths.contains(current) else {
+            return palette.accent.opacity(d.startsQuarter ? 0.30 : 0.14)
+        }
+        if n < current { return palette.accent.opacity(d.startsQuarter ? 1 : 0.7) }
+        if n == current { return .mushafGold }
+        return palette.accent.opacity(d.startsQuarter ? 0.30 : 0.14)
     }
 }
