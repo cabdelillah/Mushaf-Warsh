@@ -25,6 +25,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.mushaf.android.data.Appearance
 import com.mushaf.android.data.ReadingPosition
+import com.mushaf.android.data.PageImages
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.delay
 import com.mushaf.android.data.ThemeMode
 import com.mushaf.android.ui.AyahRef
 import com.mushaf.android.ui.DebugFlip
@@ -54,13 +60,17 @@ class MainActivity : ComponentActivity() {
             // The database opens in the background (and fills itself on a first launch): until then,
             // a quiet "preparing" screen.
             val ready by app.ready.collectAsState()
+            // Opening on the book: it's shown once its page is ready, so the page is simply there.
+            var pageReady by remember { mutableStateOf(launch !is Screen.Book) }
             LaunchedEffect(ready) {
                 if (!ready) return@LaunchedEffect
                 app.recitation.connect()
                 debugPlay?.let { (s, a) -> app.recitation.play(s.toInt(), a.toInt()) }
+                (launch as? Screen.Book)?.let { PageImages.prepare(this@MainActivity, it.page, dark) }
+                pageReady = true
             }
             MushafTheme(dark) {
-                if (ready) MushafApp(app.sdk, app.recitation, launch, flip) else Preparing()
+                if (ready && pageReady) MushafApp(app.sdk, app.recitation, launch, flip) else Preparing(onBook = launch is Screen.Book)
             }
         }
     }
@@ -83,11 +93,23 @@ class MainActivity : ComponentActivity() {
         getStringExtra(name)?.split(":")?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
 }
 
-/** Shown while the database opens — on a first launch, while the muṣḥaf is set up. */
+/**
+ * Shown while the database opens and the first page is made ready — usually a blink, in the colour
+ * of the screen that follows ([onBook]: the book's paper, or black at night). Only a longer wait (a
+ * first launch, while the muṣḥaf is set up) says so.
+ */
 @Composable
-private fun Preparing() {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun Preparing(onBook: Boolean) {
+    val paper by PageImages.paper.collectAsState()
+    val color = when {
+        !onBook -> MaterialTheme.colorScheme.background
+        Palette.isDark -> Color.Black
+        else -> Color(paper)
+    }
+    var long by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(700); long = true }
+    Box(Modifier.fillMaxSize().background(color), contentAlignment = Alignment.Center) {
+        if (long) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             CircularProgressIndicator(color = Palette.accent)
             Text("جارٍ التحضير…", color = Palette.muted, style = MaterialTheme.typography.bodyLarge)
         }

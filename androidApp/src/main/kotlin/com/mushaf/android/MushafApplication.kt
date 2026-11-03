@@ -1,6 +1,10 @@
 package com.mushaf.android
 
 import android.app.Application
+import android.graphics.Point
+import android.hardware.display.DisplayManager
+import android.view.Display
+import com.mushaf.android.ui.pageUnitsHigh
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
@@ -55,7 +59,12 @@ class MushafApplication : Application() {
             ThemeMode.LIGHT -> false
             ThemeMode.SYSTEM -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         }
-        PageImages.warm(this, ReadingPosition.page(this), night)
+        // On a first launch, the page shape the book will have: the whole screen (it's edge to edge).
+        val screen = Point().also {
+            @Suppress("DEPRECATION")
+            getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(it)
+        }
+        PageImages.warm(this, ReadingPosition.page(this), night, pageUnitsHigh(screen.x.toFloat(), screen.y.toFloat()))
         PageImages.countSaved(this)
         recitation = RecitationController(this, sdk)
         _ready.value = true

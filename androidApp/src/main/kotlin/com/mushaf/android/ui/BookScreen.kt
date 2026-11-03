@@ -1,5 +1,9 @@
 package com.mushaf.android.ui
 
+import kotlin.math.floor
+
+import com.mushaf.shared.domain.GlyphBox
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import com.mushaf.shared.domain.DivisionNames
@@ -170,6 +174,8 @@ fun BookScreen(
     var selected by remember { mutableStateOf(startSelection) }
     var bookmarkVersion by remember { mutableIntStateOf(0) }
     var container by remember { mutableStateOf(IntSize(1080, 1920)) }
+    // Pages wait for the real size: one guessed would be laid out for nothing, ahead of the real one.
+    var measured by remember { mutableStateOf(false) }
     var chrome by remember { mutableStateOf(true) }                      // bars and controls shown
     var playerSettings by remember { mutableStateOf(false) }
     val paper by PageImages.paper.collectAsState()
@@ -401,7 +407,7 @@ fun BookScreen(
                         Modifier
                             .fillMaxSize()
                             .clipToBounds()
-                            .onSizeChanged { container = it }
+                            .onSizeChanged { container = it; measured = true }
                             // Keep Android's edge back-gesture off the middle of each side, where a page is
                             // usually grabbed (the system honours up to 200dp per edge).
                             .systemGestureExclusion { coords ->
@@ -426,7 +432,7 @@ fun BookScreen(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Ltr {
+                        if (measured) Ltr {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 val p = if (manual) dragProgress else progress.value
                                 if (spread) {
@@ -569,6 +575,16 @@ fun BookScreen(
 
 /** How much of the screen's height a single page takes. */
 private const val SINGLE_PAGE_FILL = 0.94f
+
+/**
+ * How tall (glyph units) [MushafPage] lays pages out in a book [w]×[h] px — as printed for a spread —
+ * worked out ahead, so a first launch can make its page ready before the book is measured.
+ */
+fun pageUnitsHigh(w: Float, h: Float): Int {
+    if (w >= h * 1.1f) return GlyphBox.REF_HEIGHT.toInt()
+    val pageHeight = max(h * SINGLE_PAGE_FILL, w / PAGE_ASPECT)
+    return floor(GlyphBox.REF_WIDTH * pageHeight / w).toInt().let { if (it < GlyphBox.REF_HEIGHT + 8) GlyphBox.REF_HEIGHT.toInt() else it }
+}
 
 /** Where the book stands, as the turn handlers need it. */
 private data class Spot(

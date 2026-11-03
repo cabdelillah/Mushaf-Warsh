@@ -18,7 +18,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.app.ActivityManager
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
@@ -27,8 +31,9 @@ import java.io.File
 import java.net.URL
 
 /**
- * Mushaf page images: kept on the device once seen (and the whole muṣḥaf on request, from the
- * downloads screen, so reading never waits on the network), decoded at half size, laid out for the screen's shape
+ * Mushaf page images: shipped with the app (tools/make-pages.py), so the book reads with no
+ * connection from the first launch — or, in a build without them, fetched and kept on the device
+ * once seen (and the whole muṣḥaf on request, from the downloads screen); laid out for the screen's shape
  * ([PageLayout]), and kept in memory for the pages around where you're reading, so a turn never
  * shows a spinner under the lifting page.
  */
@@ -48,12 +53,24 @@ object PageImages {
     private val inFlight = HashSet<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    // Laying a page out and making its night copy are heavy: one at a time, in the order asked —
-    // the page on screen first — so an older phone isn't swamped by the pages around it.
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val worker = Dispatchers.Default.limitedParallelism(1)
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val reader = Dispatchers.IO.limitedParallelism(2)
+    /** The page being read: work on it goes first, then outwards from it. */
+    private var focus = 1
+    /** The way the reader is going (1 on, -1 back): the pages that way are made ready further. */
+    private var heading = 1
+
+    /** How many pages (on, then back) are kept downloaded around the reader: files, not memory. */
+    private const val FETCH_ON = 12
+    private const val FETCH_BACK = 4
+
+    // Laying a page out and making its night copy are heavy: one at a time, nearest the page being
+    // read first, so an older phone isn't swamped by the pages around it — and work for pages left
+    // far behind by a jump is dropped.
+    private val worker = Queue(1, Dispatchers.Default) { inReach(it, ahead, behind) }
+    private val reader = Queue(2, Dispatchers.IO) { inReach(it, ahead, behind) }
+    private val fetcher = Queue(2, Dispatchers.IO) { inReach(it, FETCH_ON, FETCH_BACK) }
+
+    /** Whether [page] lies within [on] pages of the reader the way they're going, or [back] the other. */
+    private fun inReach(page: Int, on: Int, back: Int) = (page - focus) * heading in -back - 1..on + 1
 
     /** How far ahead and behind pages are prepared: less on a phone with little memory. */
     private var ahead = 5
@@ -70,6 +87,11 @@ object PageImages {
             behind = 1
         }
     }
+
+    /** Whether the pages came with the app (otherwise they're fetched as they're read). */
+    private var shipped: Boolean? = null
+    fun shipped(context: Context): Boolean =
+        shipped ?: (context.assets.list("pages")?.size == PAGE_COUNT).also { shipped = it }
 
     /** Each page's glyph boxes; set by the app at start-up. */
     var glyphs: (Int) -> List<GlyphBox> = { emptyList() }
@@ -122,10 +144,10 @@ object PageImages {
             val app = context.applicationContext
             scope.launch {
                 val started = SystemClock.elapsedRealtime()
-                val loaded = withContext(reader) { runCatching { load(app, page) }.getOrNull() }
-                Log.d("MushafStart", "page $page decoded in ${SystemClock.elapsedRealtime() - started} ms")
+                val loaded = reader.run(page) { runCatching { load(app, page) }.getOrNull() }
                 inFlight.remove("$page")
                 if (loaded != null) {
+                    Log.d("MushafStart", "page $page decoded in ${SystemClock.elapsedRealtime() - started} ms")
                     images.put(page, loaded)
                     layOut(page, loaded, this@PageImages.height)
                     _version.value++
@@ -144,12 +166,12 @@ object PageImages {
         if (!inFlight.add("night $key")) return
         scope.launch {
             val started = SystemClock.elapsedRealtime()
-            val image = withContext(worker) {
+            val image = worker.run(page) {
                 runCatching { tone.render(day.image.asAndroidBitmap()).asImageBitmap() }.getOrNull()
             }
-            Log.d("MushafStart", "page $page night copy in ${SystemClock.elapsedRealtime() - started} ms")
             inFlight.remove("night $key")
             if (image != null) {
+                Log.d("MushafStart", "page $page night copy in ${SystemClock.elapsedRealtime() - started} ms")
                 nights.put(key, LaidPage(image, day.height, day.shifts))
                 _version.value++
             }
@@ -162,11 +184,12 @@ object PageImages {
         if (!inFlight.add(key)) return
         scope.launch {
             val started = SystemClock.elapsedRealtime()
-            val result = withContext(worker) {
+            val result = worker.run(page) {
                 runCatching { layOut(image, glyphs(page), height) }.getOrElse { LaidPage.plain(image) }
             }
-            Log.d("MushafStart", "page $page laid out in ${SystemClock.elapsedRealtime() - started} ms")
             inFlight.remove(key)
+            if (result == null) return@launch
+            Log.d("MushafStart", "page $page laid out in ${SystemClock.elapsedRealtime() - started} ms")
             laid.put(key, result)
             _version.value++
             darken(page, height)
@@ -175,21 +198,99 @@ object PageImages {
 
     /** Warm the pages a turn in either direction will reveal. */
     fun prefetch(context: Context, around: Int, night: Boolean = this.night) {
-        // Nearest first: the page itself, then the next, the one before, and so on outwards.
+        // A turn or two back means reading back; anything else (on, or a jump) means reading on.
+        if (around != focus) heading = if (around < focus && focus - around <= 2) -1 else 1
+        focus = around
+        // Nearest first: the page itself, then the next the way the reader is going, the one
+        // behind, and so on outwards.
         val order = listOf(around) + (1..maxOf(ahead, behind)).flatMap { d ->
-            listOfNotNull((around + d).takeIf { d <= ahead }, (around - d).takeIf { d <= behind })
+            listOfNotNull((around + heading * d).takeIf { d <= ahead }, (around - heading * d).takeIf { d <= behind })
         }
         for (p in order) want(context, p, height, night)
+        fetchAround(context)
+    }
+
+    /**
+     * Keep the pages around the reader on the device — further the way they're going — so a turn
+     * never waits on the network, even before the whole muṣḥaf is downloaded.
+     */
+    private fun fetchAround(context: Context) {
+        if (shipped(context)) return
+        val app = context.applicationContext
+        val pages = (1..FETCH_ON).map { focus + heading * it } + (1..FETCH_BACK).map { focus - heading * it }
+        for (p in pages) {
+            if (p !in 1..PAGE_COUNT || !inFlight.add("file $p")) continue
+            scope.launch {
+                fetcher.run(p) { runCatching { fetch(app, p) } }
+                inFlight.remove("file $p")
+            }
+        }
     }
 
     /**
      * At start-up, before any screen is drawn: begin loading and laying out the page the app will
      * open on (at last launch's screen size), then its neighbours.
      */
-    fun warm(context: Context, page: Int, night: Boolean) {
-        height = context.getSharedPreferences("pages", Context.MODE_PRIVATE).getInt("height", PRINTED_HEIGHT)
+    fun warm(context: Context, page: Int, night: Boolean, firstHeight: Int) {
+        height = context.getSharedPreferences("pages", Context.MODE_PRIVATE).getInt("height", firstHeight)
+        // Pages an earlier build downloaded aren't needed once they come with the app.
+        if (shipped(context)) {
+            val app = context.applicationContext
+            scope.launch(Dispatchers.IO) { dir(app).listFiles()?.forEach { it.delete() } }
+        }
         want(context, page, height, night)
         prefetch(context, page)
+    }
+
+    /** Whether [page] is ready to show as the reader last saw pages (size and day or night). */
+    private fun ready(page: Int, night: Boolean) = get(page, height, night) != null
+
+    /**
+     * Make [page] ready to show — laid out, and in its night copy at night — before the book opens
+     * on it, so the reader never sees it arrive. Gives up after [patience] ms (a page still to be
+     * downloaded on a slow connection): the book then opens anyway and the page fades in.
+     */
+    suspend fun prepare(context: Context, page: Int, night: Boolean, patience: Long = 600) {
+        val started = SystemClock.elapsedRealtime()
+        prefetch(context, page, night)
+        val made = withTimeoutOrNull(patience) { version.first { ready(page, night) } } != null
+        Log.d("MushafStart", "page $page ${if (made) "ready" else "not ready yet"} after ${SystemClock.elapsedRealtime() - started} ms")
+    }
+
+    /**
+     * Heavy work on pages, [slots] at a time on [dispatcher]: whichever page waiting is nearest the
+     * one being read goes next, and work on a page no longer [near] it (left behind by a jump) is
+     * dropped (null).
+     * Called on the main thread, which keeps its bookkeeping.
+     */
+    private class Queue(
+        private val slots: Int,
+        private val dispatcher: CoroutineDispatcher,
+        private val near: (page: Int) -> Boolean,
+    ) {
+        private val waiting = ArrayList<Pair<Int, CompletableDeferred<Boolean>>>()
+        private var busy = 0
+
+        suspend fun <T> run(page: Int, work: () -> T): T? {
+            // The page being read never waits for a slot.
+            if (busy < slots || page == focus) busy++
+            else if (!CompletableDeferred<Boolean>().also { waiting.add(page to it) }.await()) return null
+            try {
+                return withContext(dispatcher) { work() }
+            } finally {
+                busy--
+                next()
+            }
+        }
+
+        /** Hand the free slot to the nearest page waiting; drop those out of reach. */
+        private fun next() {
+            waiting.removeAll { (page, turn) -> (!near(page)).also { if (it) turn.complete(false) } }
+            val nearest = waiting.minByOrNull { abs(it.first - focus) } ?: return
+            waiting.remove(nearest)
+            busy++
+            nearest.second.complete(true)
+        }
     }
 
     /** Count the pages on the device (for [saved]). */
@@ -256,13 +357,14 @@ object PageImages {
     }
 
     private fun load(context: Context, page: Int): Bitmap {
-        val file = fetch(context, page)
-        // Half size (most pages are 2360×3764 → 1180×1882), 16-bit: plenty for a phone screen at a quarter of the memory.
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = 2
-            inPreferredConfig = Bitmap.Config.RGB_565
-        }
-        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path, options))
+        // Half the original size (most pages are 2360×3764 → 1180×1882), 16-bit: plenty for a phone
+        // screen at a quarter of the memory. Shipped pages are made at that size; fetched ones are
+        // decoded down to it.
+        val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+        val bitmap = requireNotNull(
+            if (shipped(context)) context.assets.open("pages/$page.webp").use { BitmapFactory.decodeStream(it, null, options) }
+            else BitmapFactory.decodeFile(fetch(context, page).path, options.apply { inSampleSize = 2 })
+        )
         _paper.value = bitmap.getPixel(6, 6)
         return bitmap
     }

@@ -925,13 +925,27 @@ struct CurlingLeaf<Front: View, Back: View>: View, Animatable {
 final class PageImages: ObservableObject {
     static let shared = PageImages()
 
+    private init() {
+        // Pages an earlier build downloaded aren't needed once they come with the app.
+        if Storage.pagesShipped {
+            Task.detached { try? FileManager.default.removeItem(at: Storage.root.appendingPathComponent("pages")) }
+        }
+    }
+
     @Published private var images: [Int: CGImage] = [:]
     @Published private var laidPages: [String: LaidImage] = [:]   // "page@aspect" → laid out
     @Published private var nights: [String: CGImage] = [:]        // night copies, same keys as below
+    @Published private var unlaid: Set<String> = []                // tried, and kept their printed shape
     private var inFlight: Set<Int> = []
     private var laying: Set<String> = []
+    private var downloads: [Int: Task<Void, Never>] = [:]
     private var focus = 1
+    /// The way the reader is going (1 on, -1 back): the pages that way are made ready further.
+    private var heading = 1
     private let keep = 16
+    /// How many pages (on, then back) are kept downloaded around the reader: files, not memory.
+    private let fetchOn = 12
+    private let fetchBack = 4
     private let maxPixel = 2200 // plenty for a page on screen; ~11 MB decoded instead of ~39 MB
 
     func image(_ page: Int) -> CGImage? { images[page] }
@@ -950,8 +964,14 @@ final class PageImages: ObservableObject {
                 LaidImage.make(image, boxes: boxes, aspect: aspect)
             }.value
             laying.remove(key)
-            if let laid { laidPages[key] = laid }
+            if let laid { laidPages[key] = laid } else { unlaid.insert(key) }
         }
+    }
+
+    /// Whether [page] is still to be laid out to this box (shown as printed until then would jump).
+    func awaitsLayout(_ page: Int, aspect: CGFloat) -> Bool {
+        let key = Self.key(page, aspect)
+        return aspect.isFinite && aspect > 0 && aspect < pageAspect - 0.005 && laidPages[key] == nil && !unlaid.contains(key)
     }
 
     /// A box with no size yet (the first layout pass on iPhone/iPad) has no shape: keyed as 0.
@@ -985,18 +1005,27 @@ final class PageImages: ObservableObject {
 
     /// Warm the pages a turn in either direction will reveal.
     func prefetch(around page: Int) {
+        // A turn or two back means reading back; anything else (on, or a jump) means reading on.
+        if page != focus { heading = page < focus && focus - page <= 2 ? -1 : 1 }
         focus = page
-        for p in (page - 2)...(page + 5) { want(p) }
+        for d in 0...5 { want(page + heading * d) }
+        for d in 1...2 { want(page - heading * d) }
         trim()
+        // Keep the pages around the reader on the device, so a turn never waits on the network.
+        guard !Storage.pagesShipped else { return }
+        let around = (1...fetchOn).map { page + heading * $0 } + (1...fetchBack).map { page - heading * $0 }
+        for p in around where p >= 1 && p <= hdPageCount && images[p] == nil {
+            Task { _ = await onDevice(p) }
+        }
     }
 
     func want(_ page: Int) {
-        guard page >= 1, page <= hdPageCount, images[page] == nil, !inFlight.contains(page),
-              let url = URL(string: "\(hdPageBase)/\(page).jpg") else { return }
+        guard page >= 1, page <= hdPageCount, images[page] == nil, !inFlight.contains(page) else { return }
         inFlight.insert(page)
         let maxPixel = maxPixel
         Task {
-            let cg = await Self.download(url, maxPixel: maxPixel)
+            let file = if let shipped = Storage.shippedPage(page) { shipped } else { await onDevice(page) }
+            let cg = await Self.decode(file, maxPixel: maxPixel)
             inFlight.remove(page)
             if let cg {
                 images[page] = cg
@@ -1015,10 +1044,26 @@ final class PageImages: ObservableObject {
         }
     }
 
-    /// A page from the device, or fetched and kept there (Storage) so it's never downloaded twice.
-    nonisolated private static func download(_ url: URL, maxPixel: Int) async -> CGImage? {
-        let file = Storage.page(Int(url.deletingPathExtension().lastPathComponent) ?? 0)
-        if !Storage.exists(file) { try? await Storage.fetch(url, to: file) }
+    /// The page's file on the device: fetched and kept there (Storage) the first time, once however
+    /// many ask for it at once.
+    private func onDevice(_ page: Int) async -> URL {
+        let file = Storage.page(page)
+        if Storage.exists(file) { return file }
+        if let running = downloads[page] {
+            await running.value
+            return file
+        }
+        let download = Task {
+            if let url = URL(string: "\(hdPageBase)/\(page).jpg") { try? await Storage.fetch(url, to: file) }
+        }
+        downloads[page] = download
+        await download.value
+        downloads[page] = nil
+        return file
+    }
+
+    /// A page image from its file, at most [maxPixel] on its longer side.
+    nonisolated private static func decode(_ file: URL, maxPixel: Int) async -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -1114,6 +1159,8 @@ struct MushafPage: View {
     var onTap: (() -> Void)? = nil
     @ObservedObject private var images = PageImages.shared
     @Environment(\.colorScheme) private var scheme
+    /// Long enough on this page to show what's there rather than wait for better.
+    @State private var waited = false
 
     private var boxes: [GlyphBox] { sdk.glyphsForPage(page: Int32(page)) }
     private var night: Bool { scheme == .dark }
@@ -1157,9 +1204,12 @@ struct MushafPage: View {
         let showing = images.showing(page, aspect: size.width / size.height)
         let day = laid?.image ?? images.image(page)
         let nightCopy = night ? images.night(showing) : nil
+        // Until it's laid out, a page shows plain paper rather than its printed shape (whose lines
+        // would then jump apart) — unless that takes a while.
+        let ready = day != nil && (waited || !images.awaitsLayout(page, aspect: size.width / size.height))
         ZStack(alignment: .topLeading) {
             night ? Night.paper : Color(white: 0.98)
-            if let cg = nightCopy ?? day {
+            if ready, let cg = nightCopy ?? day {
                 Image(decorative: cg, scale: 1)
                     .resizable()
                     .interpolation(.high)
@@ -1171,11 +1221,12 @@ struct MushafPage: View {
                     .task(id: night ? showing : "") {
                         if night, nightCopy == nil, let day { images.darken(showing, day) }
                     }
-            } else {
+                    .transition(.opacity)
+            } else if waited, day == nil {
+                // Only a long wait (a page still downloading on a slow connection) says so.
                 ProgressView()
                     .frame(width: f.w, height: f.h)
                     .offset(x: f.ox, y: f.oy)
-                    .onAppear { images.want(page) }
             }
             if let at = glow {
                 ForEach(Array(pageBoxes.enumerated()), id: \.offset) { _, b in
@@ -1210,6 +1261,13 @@ struct MushafPage: View {
             }
         }
         .frame(width: size.width, height: size.height)
+        .animation(.easeOut(duration: 0.18), value: ready)
+        .task(id: page) {
+            waited = false
+            images.want(page)
+            try? await Task.sleep(for: .milliseconds(600))
+            waited = true
+        }
         .environment(\.layoutDirection, .leftToRight) // keep tap/overlay coords stable
         .task(id: LayoutKey(page: page, aspect: size.width / size.height, ready: images.image(page) != nil)) {
             images.layOut(page, aspect: size.width / size.height, boxes: pageBoxes)

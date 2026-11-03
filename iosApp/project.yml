@@ -31,6 +31,9 @@ targets:
     sources:
       - Shared
       - Resources
+      # The muṣḥaf's pages, so the book reads with no connection (tools/make-pages.py; local only).
+      - path: ../rendering-assets/kfgqpc/app/pages
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mushaf.ios
@@ -52,6 +55,9 @@ targets:
     sources:
       - Shared
       - Resources
+      # The muṣḥaf's pages, so the book reads with no connection (tools/make-pages.py; local only).
+      - path: ../rendering-assets/kfgqpc/app/pages
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mushaf.mac

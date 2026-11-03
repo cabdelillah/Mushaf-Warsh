@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.activity.compose.BackHandler
 import com.mushaf.android.data.ReadingPosition
+import com.mushaf.android.data.PageImages
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.filled.PlayArrow
@@ -91,7 +94,20 @@ sealed interface Screen {
 @Composable
 fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? = null, debugFlip: DebugFlip? = null) {
     val stack = remember { mutableStateListOf<Screen>(Screen.Home).apply { launch?.let { add(it) } } }
-    val open: (Screen) -> Unit = { stack.add(it) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val night = Palette.isDark
+    var opening by remember { mutableStateOf(false) }
+    // The book opens once its page is ready (a moment at most), so the page is simply there.
+    val open: (Screen) -> Unit = { screen ->
+        if (screen !is Screen.Book) stack.add(screen)
+        else if (!opening) {
+            opening = true
+            scope.launch {
+                try { PageImages.prepare(context, screen.page, night) } finally { opening = false; stack.add(screen) }
+            }
+        }
+    }
     val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     BackHandler(enabled = stack.size > 1) { back() }
 

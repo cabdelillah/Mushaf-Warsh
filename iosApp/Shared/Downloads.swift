@@ -14,6 +14,12 @@ enum Storage {
 
     static func page(_ n: Int) -> URL { dir("pages").appendingPathComponent("\(n).jpg") }
 
+    /// A page shipped with the app (tools/make-pages.py), so the book reads with no connection.
+    static func shippedPage(_ n: Int) -> URL? { Bundle.main.url(forResource: "\(n)", withExtension: "webp", subdirectory: "pages") }
+
+    /// Whether the pages came with the app (otherwise they're fetched as they're read).
+    static let pagesShipped = shippedPage(1) != nil && shippedPage(hdPageCount) != nil
+
     static func audio(_ reciterId: String, _ url: String) -> URL {
         dir("recitations/\(reciterId)").appendingPathComponent(URL(string: url)?.lastPathComponent ?? url)
     }
@@ -202,11 +208,22 @@ struct DownloadsView: View {
         let palette = Palette.of(scheme)
         List {
             Section("المصحف") {
+                if Storage.pagesShipped {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("صفحات المصحف")
+                            Text("مضمّنة في التطبيق، تُقرأ دون اتصال").font(.caption).foregroundStyle(palette.muted)
+                        }
+                    } icon: {
+                        Image(systemName: "book").foregroundStyle(palette.accent).frame(width: 40)
+                    }
+                } else {
                 row(title: "صفحات المصحف",
                     detail: "\(numeral(center.pages.done)) من \(numeral(hdPageCount)) صفحة · نحو 240 م.ب",
                     progress: center.pages, palette: palette,
                     leading: AnyView(Image(systemName: "book").foregroundStyle(palette.accent).frame(width: 40)),
                     download: center.downloadPages, stop: center.stopPages, delete: center.deletePages)
+                }
             }
             Section("التلاوات") {
                 ForEach(sdk.reciters(), id: \.id) { r in

@@ -62,7 +62,13 @@ fun DownloadsScreen(sdk: MushafSdk, onBack: () -> Unit) {
         Scaffold(topBar = { Bar("التنزيلات", onBack) }) { padding ->
             LazyColumn(contentPadding = padding) {
                 item { Section("المصحف") }
-                item {
+                if (PageImages.shipped(context)) item {
+                    ListItem(
+                        headlineContent = { Text("صفحات المصحف") },
+                        supportingContent = { Text("مضمّنة في التطبيق، تُقرأ دون اتصال") },
+                        leadingContent = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = Palette.accent) },
+                    )
+                } else item {
                     DownloadRow(
                         title = "صفحات المصحف",
                         detail = "${numeral(pages)} من ${numeral(PageImages.PAGE_COUNT)} صفحة · نحو 240 م.ب",

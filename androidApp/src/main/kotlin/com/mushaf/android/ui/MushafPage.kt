@@ -9,7 +9,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -80,6 +85,12 @@ fun MushafPage(
     val laidNow by rememberUpdatedState(laid)
     val haptics = LocalHapticFeedback.current
     val paper by PageImages.paper.collectAsState()
+    // A page that's ready is simply there. One that isn't (a jump on a slow phone, or a page still
+    // to download) leaves plain paper, then fades in; only a long wait shows a spinner.
+    val shown = remember(page) { Animatable(if (laid != null) 1f else 0f) }
+    LaunchedEffect(page, laid != null) { if (laid != null) shown.animateTo(1f, tween(180)) }
+    var waiting by remember(page) { mutableStateOf(false) }
+    LaunchedEffect(page, laid == null) { waiting = false; if (laid == null) { delay(700); waiting = true } }
 
     Box(
         Modifier
@@ -97,10 +108,10 @@ fun MushafPage(
                 )
             },
     ) {
-        if (laid == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
+        if (laid == null && waiting) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Palette.muted)
         Canvas(Modifier.fillMaxSize()) {
             val geometry = PageGeometry(laid, this.size.width, this.size.height)
-            geometry.draw(this, filter)
+            geometry.draw(this, filter, shown.value)
             fun highlight(ref: AyahRef?, color: Color) {
                 if (ref == null) return
                 boxes.filter { it.surah == ref.surah && it.ayah == ref.ayah }.forEach {
@@ -136,12 +147,13 @@ private class PageGeometry(private val laid: LaidPage?, width: Float, height: Fl
         )
     }
 
-    fun draw(scope: DrawScope, filter: ColorFilter?) {
+    fun draw(scope: DrawScope, filter: ColorFilter?, alpha: Float) {
         val image = laid?.image ?: return
         scope.drawImage(
             image,
             dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
             dstSize = IntSize((unitsW * scale).roundToInt(), (unitsH * scale).roundToInt()),
+            alpha = alpha,
             filterQuality = FilterQuality.High,
             colorFilter = filter,
         )
