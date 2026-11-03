@@ -101,30 +101,35 @@ fun CurlingLeaf(
     back: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shader = remember {
-        if (Build.VERSION.SDK_INT < 33) return@remember null
-        // If the GPU driver rejects the shader, fall back to a slide rather than crash the turn.
-        runCatching { RuntimeShader(PAGE_CURL) }
-            .onFailure { Log.e("PageCurl", "page-curl shader unavailable; using a slide", it) }
-            .getOrNull()
-    }
-    val layer = if (shader != null && Build.VERSION.SDK_INT >= 33) {
-        Modifier.graphicsLayer { renderEffect = curl(shader, progress, size.width / 2f, size.height, tilt) }
+    // Everything touching RuntimeShader lives in [Curl], which only Android 13+ ever loads: naming
+    // the class anywhere older phones run (even a null of that type) crashes them on the first turn.
+    val curl = remember { if (Build.VERSION.SDK_INT >= 33) Curl.make() else null }
+    val layer = if (curl != null && Build.VERSION.SDK_INT >= 33) {
+        Modifier.graphicsLayer { renderEffect = curl.effect(progress, size.width / 2f, size.height, tilt) }
     } else {
         Modifier.graphicsLayer { translationX = progress * size.width / 2f; alpha = 1f - progress }
     }
     Row(modifier.requiredSize(pageSize.width * 2, pageSize.height).then(layer)) {
         Box(Modifier.requiredSize(pageSize)) { front() }
-        Box(Modifier.requiredSize(pageSize)) { if (shader != null) back() }
+        Box(Modifier.requiredSize(pageSize)) { if (curl != null) back() }
     }
 }
 
+/** The page-curl shader (Android 13+). */
 @RequiresApi(33)
-private fun curl(shader: RuntimeShader, progress: Float, w: Float, h: Float, tilt: Float) =
-    shader.run {
+private class Curl private constructor(private val shader: RuntimeShader) {
+    fun effect(progress: Float, w: Float, h: Float, tilt: Float) = shader.run {
         setFloatUniform("progress", progress)
         setFloatUniform("w", w)
         setFloatUniform("h", h)
         setFloatUniform("shear", tilt)
         RenderEffect.createRuntimeShaderEffect(this, "content").asComposeRenderEffect()
     }
+
+    companion object {
+        /** The curl — or, if the GPU driver rejects the shader, nothing: the turn slides instead. */
+        fun make(): Curl? = runCatching { Curl(RuntimeShader(PAGE_CURL)) }
+            .onFailure { Log.e("PageCurl", "page-curl shader unavailable; using a slide", it) }
+            .getOrNull()
+    }
+}
