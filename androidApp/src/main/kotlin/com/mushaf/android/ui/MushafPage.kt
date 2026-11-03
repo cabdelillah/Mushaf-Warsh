@@ -46,6 +46,7 @@ private val NightStandIn = ColorFilter.colorMatrix(ColorMatrix(PageImages.tone.c
 
 private val Playing = Color(0x3822A04B)   // the āyah being recited
 private val Selected = Color(0x47FFD54F)  // the tapped āyah
+private val Glow = Color(0x66D9B45A)      // where the book was opened, for a moment
 
 /** One muṣḥaf page: its HD image and the recited/selected āyah highlighted. Long-press selects an āyah. */
 @Composable
@@ -57,6 +58,8 @@ fun MushafPage(
     playing: AyahRef?,
     onSelect: (AyahRef?) -> Unit,
     onTap: () -> Unit = {},
+    glow: AyahRef? = null,
+    glowAlpha: Float = 0f,
 ) {
     val context = LocalContext.current
     // The page is laid out as tall as its box allows at full width (in glyph units, one per pixel
@@ -105,6 +108,7 @@ fun MushafPage(
                     drawRect(color, topLeft = r.topLeft, size = r.size)
                 }
             }
+            if (glowAlpha > 0f) highlight(glow, Glow.copy(alpha = Glow.alpha * glowAlpha))
             highlight(playing, Playing)
             highlight(selected, Selected)
         }

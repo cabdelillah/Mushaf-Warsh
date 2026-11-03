@@ -1,5 +1,8 @@
 package com.mushaf.android.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import com.mushaf.shared.domain.DivisionNames
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.only
@@ -148,6 +151,7 @@ fun BookScreen(
     onBack: () -> Unit,
     open: (Screen) -> Unit,
     debugFlip: DebugFlip? = null,
+    glow: AyahRef? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -305,6 +309,31 @@ fun BookScreen(
         ReadingPosition.save(context, current)
     }
 
+    // Opened at a ḥizb or juzʾ: the āyah it begins in lights up, then fades.
+    var glowing by remember { mutableStateOf(glow != null) }
+    val glowAlpha by animateFloatAsState(if (glowing) 1f else 0f, tween(900), label = "glow")
+    LaunchedEffect(Unit) { if (glowing) { delay(2200); glowing = false } }
+
+    // Where the page stands in the aḥzāb, for the bar; and a turn into a new quarter or ḥizb says so.
+    val place = remember(current) { sdk.divisionOfPage(current) }
+    var crossing by remember { mutableStateOf<String?>(null) }
+    var lastShown by remember { mutableIntStateOf(current) }
+    LaunchedEffect(current) {
+        val before = lastShown
+        lastShown = current
+        if (before == current || abs(current - before) > step) return@LaunchedEffect   // opened, or a jump
+        val shown = if (spread) current..current + 1 else current..current
+        val begun = sdk.divisions().filter { it.page in shown && it.startsQuarter }
+        val d = (if (current > before) begun.firstOrNull() else begun.lastOrNull()) ?: return@LaunchedEffect
+        crossing = when {
+            d.startsHizb && d.hizb % 2 == 1 -> "بداية ${DivisionNames.juz(d.juz)} · ${DivisionNames.hizb(d.hizb)}"
+            d.startsHizb -> "بداية ${DivisionNames.hizb(d.hizb)}"
+            else -> DivisionNames.place(d)
+        }
+        delay(2600)
+        crossing = null
+    }
+
     val pageMarked = remember(current, bookmarkVersion) { sdk.isBookmarked(current, 0, 0) }
     val pageLabel = if (spread && current + 1 <= pageCount) {
         "صفحة ${numeral(current)}–${numeral(current + 1)}"
@@ -320,6 +349,7 @@ fun BookScreen(
                 playing?.let { AyahRef(it.surah, it.ayah, it.page) },
                 onSelect = { selected = it },
                 onTap = { chrome = !chrome },
+                glow = glow, glowAlpha = glowAlpha,
             )
         } else {
             Box(Modifier.requiredSize(pageSize).background(paperColor))
@@ -451,7 +481,17 @@ fun BookScreen(
                         TopAppBar(
                             // Clear of the status bar, a camera cutout and rounded corners — also while bars are hidden.
                             windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                            title = { Text(pageLabel, style = MaterialTheme.typography.titleMedium) },
+                            // The page and where it is in the aḥzāb; tap for the aḥzāb, open at this one.
+                            title = {
+                                Column(Modifier.clickable(enabled = place != null) { place?.let { open(Screen.Ahzab(it.hizb)) } }) {
+                                    Text(pageLabel, style = MaterialTheme.typography.titleMedium)
+                                    place?.let {
+                                        Text("${DivisionNames.juz(it.juz)} · ${DivisionNames.place(it)}",
+                                            style = MaterialTheme.typography.labelMedium, color = Palette.muted,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            },
                             navigationIcon = {
                                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
                             },
@@ -472,6 +512,17 @@ fun BookScreen(
                             },
                             colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bar),
                         )
+                    }
+                    AnimatedVisibility(crossing != null, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+                        Surface(
+                            shape = RoundedCornerShape(50), color = Green.copy(alpha = 0.92f),
+                            modifier = Modifier
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                                .padding(top = if (chrome) 72.dp else 12.dp),
+                        ) {
+                            Text(crossing ?: "", color = Gold, style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                        }
                     }
                     AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
                         MiniPlayer(sdk, recitation, paused, onOpen = { playerSettings = true })

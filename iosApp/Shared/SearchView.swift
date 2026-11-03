@@ -20,7 +20,9 @@ struct SearchView: View {
                     ForEach(results, id: \.self) { a in
                         NavigationLink(value: Route.book(Int(a.page), AyahRef(surah: a.surah, ayah: a.number, page: a.page))) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("سورة \(names[a.surah] ?? "") · الآية \(numeral(Int(a.number))) · صفحة \(numeral(Int(a.page)))")
+                                Text(["سورة \(names[a.surah] ?? "") · الآية \(numeral(Int(a.number))) · صفحة \(numeral(Int(a.page)))",
+                                      divisionPlace(sdk.divisionAt(surah: a.surah, ayah: a.number))]
+                                        .compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption).foregroundStyle(palette.accent)
                                 Text(a.text)
                                     .font(WarshFont.postScriptName.map { .custom($0, size: 20) } ?? .system(size: 19))

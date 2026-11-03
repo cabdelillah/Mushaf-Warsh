@@ -21,6 +21,19 @@ class DivisionIndex(val all: List<Division>) {
         return all.getOrNull(found)
     }
 
+    /**
+     * The first [words] words of each eighth (as printed, marks kept; the ۞ dropped), from the āyāt
+     * the eighths begin in — [ayahText] gives an āyah's text. In the order of [all].
+     */
+    fun openings(words: Int, ayahText: (surah: Int, ayah: Int) -> String?): List<String> = all.map { d ->
+        val text = ayahText(d.surah, d.ayah) ?: return@map ""
+        text.substring(d.offset.coerceIn(0, text.length))
+            .replace("۞", " ")
+            .split(' ', '\u00A0').filter { it.isNotBlank() }
+            .take(words)
+            .joinToString(" ")
+    }
+
     /** The eighths of ḥizb [hizb] (1–60). */
     fun ofHizb(hizb: Int): List<Division> = all.filter { it.hizb == hizb }
 

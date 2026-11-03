@@ -52,4 +52,16 @@ class DivisionTest {
             (1..8).map(DivisionNames::eighth),
         )
     }
+
+    @Test
+    fun openingsStartWhereTheEighthDoes() {
+        val texts = mapOf(
+            (2 to 16) to "۞ مَثَلُهُمْ كَمَثَلِ اِ۬لذِے اِ۪سْتَوْقَدَ نَاراٗ",
+            (2 to 84) to "ثُمَّ أَنتُمْ هَٰٓؤُلَآءِ ۞ وَإِنْ يَّاتُوكُمُۥٓ أُسَٰر۪يٰ",
+        )
+        val idx = DivisionIndex(listOf(Division(1, 2, 16, 0, 3), Division(10, 2, 84, texts[2 to 84]!!.indexOf('۞'), 13)))
+        val openings = idx.openings(3) { s, a -> texts[s to a] }
+        assertEquals("مَثَلُهُمْ كَمَثَلِ اِ۬لذِے", openings[0])
+        assertEquals("وَإِنْ يَّاتُوكُمُۥٓ أُسَٰر۪يٰ", openings[1])     // mid-āyah: from the mark
+    }
 }

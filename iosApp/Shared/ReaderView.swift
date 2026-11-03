@@ -45,11 +45,15 @@ struct ReaderView: View {
     private let sdk: MushafSdk
     @StateObject private var player: RecitationPlayer
     @State private var path: [Route] = ReaderView.launchPath()
+    @State private var indexTab = IndexTab.surahs
+    @State private var divisions: DivisionsData?
+    @State private var openJuz: Set<Int> = []
+    @State private var openHizb: Set<Int> = []
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
     @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
 
     /// Open the book where the reader left off — at al-Fātiḥa the first time; back leads to the
-    /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` open somewhere else (for testing).
+    /// sūrah index. DEBUG: `-openPage N` / `-openBookmarks` / `-openAt P:S:A` open somewhere else (for testing).
     private static func launchPath() -> [Route] {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
@@ -57,6 +61,11 @@ struct ReaderView: View {
             return [.book(p)]
         }
         if args.contains("-openBookmarks") { return [.bookmarks] }
+        // `-openAt P:S:A`: page P, as from the aḥzāb, with S:A lit up.
+        if let i = args.firstIndex(of: "-openAt"), i + 1 < args.count {
+            let n = args[i + 1].split(separator: ":").compactMap { Int32($0) }
+            if n.count == 3 { return [.opening(Int(n[0]), AyahRef(surah: n[1], ayah: n[2], page: n[0]))] }
+        }
         #endif
         return [.book(ReadingPosition.page)]
     }
@@ -115,24 +124,29 @@ struct ReaderView: View {
                         .frame(maxWidth: 160)
                     }
                 }
-                Section("السور") {
-                    ForEach(sdk.surahs(), id: \.number) { surah in
-                        // Open the book at the page this sūrah begins on.
-                        NavigationLink(value: Route.book(Int(sdk.pageForSurah(surah: surah.number)))) {
-                            HStack(spacing: 14) {
-                                Text(numeral(Int(surah.number))).foregroundStyle(.secondary).monospacedDigit()
-                                    .frame(minWidth: 28, alignment: .leading)
-                                Text(surah.nameArabic).font(.title3)
-                                Spacer()
-                            }
-                        }
+                // The three ways into the book: by sūrah, juzʾ or ḥizb.
+                Section {
+                    Picker("الفهرس", selection: $indexTab) {
+                        ForEach(IndexTab.allCases) { Text($0.label).tag($0) }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
+                switch indexTab {
+                case .surahs: surahSection
+                case .ajza: if let divisions { AjzaSections(data: divisions, expanded: $openJuz) }
+                case .ahzab: if let divisions { AhzabSections(data: divisions, expanded: $openHizb) }
+                }
+            }
+            .onChange(of: indexTab) { _, tab in
+                if tab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
             .navigationTitle("ورش")
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .book(let p, let sel): BookView(sdk: sdk, startPage: p, select: sel)
+                case .opening(let p, let at): BookView(sdk: sdk, startPage: p, glow: at)
+                case .ahzab(let h): AhzabView(sdk: sdk, hizb: h)
                 case .bookmarks: BookmarksView(sdk: sdk)
                 case .mutun: MutunListView(sdk: sdk)
                 case .matn(let c): MatnView(sdk: sdk, category: c)
@@ -148,6 +162,22 @@ struct ReaderView: View {
             await debugSnapshotIfRequested()
         }
         #endif
+    }
+
+    private var surahSection: some View {
+        Section("السور") {
+            ForEach(sdk.surahs(), id: \.number) { surah in
+                // Open the book at the page this sūrah begins on.
+                NavigationLink(value: Route.book(Int(sdk.pageForSurah(surah: surah.number)))) {
+                    HStack(spacing: 14) {
+                        Text(numeral(Int(surah.number))).foregroundStyle(.secondary).monospacedDigit()
+                            .frame(minWidth: 28, alignment: .leading)
+                        Text(surah.nameArabic).font(.title3)
+                        Spacer()
+                    }
+                }
+            }
+        }
     }
 
     #if DEBUG
@@ -232,8 +262,23 @@ struct ReaderView: View {
     #endif
 }
 
+/// The three ways into the book from the index.
+enum IndexTab: String, CaseIterable, Identifiable {
+    case surahs, ajza, ahzab
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .surahs: return "السور"
+        case .ajza: return "الأجزاء"
+        case .ahzab: return "الأحزاب"
+        }
+    }
+}
+
 enum Route: Hashable {
     case book(Int, AyahRef? = nil)   // page, and optionally an āyah to open selected
+    case opening(Int, AyahRef)       // page, and the āyah a ḥizb or juzʾ begins in, lit up a moment
+    case ahzab(Int)                  // the aḥzāb, open at this one
     case bookmarks
     case mutun
     case matn(Int32)
@@ -263,13 +308,19 @@ struct BookView: View {
     @State private var chrome = true          // iPhone/iPad: bars shown (hidden while reading)
     @State private var following = false      // the reader is on the page being recited
     @State private var containerSize = CGSize(width: 800, height: 600)
+    private let glow: AyahRef?                // opened at a ḥizb or juzʾ: the āyah it begins in
+    @State private var glowing: Bool
+    @State private var place: Division?       // the eighth the page opens in, for the bar
+    @State private var crossing: String?      // «بداية الحزب 15», shown a moment after a turn into it
     #if os(macOS)
     @State private var scrollMonitor: Any?
     @State private var scrollTotal: CGFloat = 0
     #endif
 
-    init(sdk: MushafSdk, startPage: Int, select: AyahRef? = nil) {
+    init(sdk: MushafSdk, startPage: Int, select: AyahRef? = nil, glow: AyahRef? = nil) {
         self.sdk = sdk
+        self.glow = glow
+        _glowing = State(initialValue: glow != nil)
         _page = State(initialValue: min(max(1, startPage), hdPageCount))
         _selected = State(initialValue: select ?? BookView.launchSelection())
         #if DEBUG
@@ -367,10 +418,20 @@ struct BookView: View {
         .focusEffectDisabled()
         .onKeyPress(.leftArrow) { turn(1); return .handled }    // next page lies to the left
         .onKeyPress(.rightArrow) { turn(-1); return .handled }
-        .onAppear { PageImages.shared.prefetch(around: current) }
-        .onChange(of: page) { _, _ in
+        .onAppear {
+            PageImages.shared.prefetch(around: current)
+            place = sdk.divisionOfPage(page: Int32(current))
+        }
+        .onChange(of: page) { old, _ in
             PageImages.shared.prefetch(around: current)
             ReadingPosition.page = current
+            place = sdk.divisionOfPage(page: Int32(current))
+            noteCrossing(from: spread && old % 2 == 0 ? old - 1 : old)
+        }
+        .task {
+            guard glowing else { return }
+            try? await Task.sleep(for: .seconds(2.2))
+            withAnimation(.easeOut(duration: 0.9)) { glowing = false }
         }
         // When the panel narrows a spread to one page, keep the page the selected āyah is on (a
         // spread shows the right-hand page alone otherwise).
@@ -421,7 +482,19 @@ struct BookView: View {
                 HStack {
                     Button { turn(1) } label: { Image(systemName: "chevron.left") }.disabled(!canGoNext)
                         .help("الصفحة التالية")
-                    Text(pageLabel).font(.caption).monospacedDigit()
+                    // The page, and where it is in the aḥzāb: tap for the aḥzāb, open at this one.
+                    VStack(spacing: 0) {
+                        Text(pageLabel).font(.caption).monospacedDigit()
+                        if let place {
+                            NavigationLink(value: Route.ahzab(Int(place.hizb))) {
+                                Text("\(DivisionNames.shared.juz(n: place.juz)) · \(divisionPlace(place) ?? "")")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("الأحزاب")
+                        }
+                    }
+                    .environment(\.layoutDirection, .rightToLeft)
                     Button { turn(-1) } label: { Image(systemName: "chevron.right") }.disabled(!canGoPrev)
                         .help("الصفحة السابقة")
                 }
@@ -437,6 +510,38 @@ struct BookView: View {
                 }
                 .help(scheme == .dark ? "الوضع الفاتح" : "الوضع الداكن")
             }
+        }
+    }
+
+    /// A turn from [before] into a new quarter or ḥizb says so for a moment (opening the book, or
+    /// jumping further, doesn't).
+    private func noteCrossing(from before: Int) {
+        guard before != current, abs(current - before) <= step else { return }
+        let shown = spread ? current...current + 1 : current...current
+        let begun = sdk.divisions().filter { shown.contains(Int($0.page)) && $0.startsQuarter }
+        guard let d = current > before ? begun.first : begun.last else { return }
+        let names = DivisionNames.shared
+        let note = d.startsHizb && d.hizb % 2 == 1 ? "بداية \(names.juz(n: d.juz)) · \(names.hizb(n: d.hizb))"
+            : d.startsHizb ? "بداية \(names.hizb(n: d.hizb))"
+            : names.place(d: d)
+        withAnimation(.easeInOut(duration: 0.25)) { crossing = note }
+        Task {
+            try? await Task.sleep(for: .seconds(2.6))
+            if crossing == note { withAnimation(.easeInOut(duration: 0.4)) { crossing = nil } }
+        }
+    }
+
+    @ViewBuilder
+    private var crossingNote: some View {
+        if let crossing {
+            Text(crossing)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Color.mushafGold)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Color.mushafGreen.opacity(0.92), in: Capsule())
+                .padding(.top, chrome ? 64 : 16)
+                .transition(.opacity)
+                .allowsHitTesting(false)
         }
     }
 
@@ -485,6 +590,7 @@ struct BookView: View {
         }
         // Around the page: light grey by day, pure black at night (an OLED screen switches it off).
         .background(scheme == .dark ? Color.black : Color(white: 0.93))
+        .overlay(alignment: .top) { crossingNote }
         .clipped()
     }
 
@@ -564,6 +670,7 @@ struct BookView: View {
             TestCard(n: n, size: size)
         } else if n >= 1 && n <= hdPageCount {
             MushafPage(sdk: sdk, page: n, size: size, selected: $selected, playing: player.playing?.ref,
+                       glow: glowing ? glow : nil,
                        onTap: { withAnimation(.easeInOut(duration: 0.25)) { chrome.toggle() } })
         } else {
             (scheme == .dark ? Night.paper : Color(white: 0.97)).frame(width: size.width, height: size.height) // blank paper
@@ -981,6 +1088,8 @@ struct MushafPage: View {
     let size: CGSize
     @Binding var selected: AyahRef?
     var playing: AyahRef? = nil
+    /// Where the book was opened (a ḥizb, a juzʾ), lit up for a moment.
+    var glow: AyahRef? = nil
     /// iPhone/iPad: a tap shows or hides the reading controls (a long press selects an āyah).
     var onTap: (() -> Void)? = nil
     @ObservedObject private var images = PageImages.shared
@@ -1048,6 +1157,17 @@ struct MushafPage: View {
                     .offset(x: f.ox, y: f.oy)
                     .onAppear { images.want(page) }
             }
+            if let at = glow {
+                ForEach(Array(pageBoxes.enumerated()), id: \.offset) { _, b in
+                    if b.surah == at.surah, b.ayah == at.ayah {
+                        let r = rect(b)
+                        Rectangle().fill(Color.mushafGold.opacity(0.4))
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
+                            .transition(.opacity)
+                    }
+                }
+            }
             if let now = playing {
                 ForEach(Array(pageBoxes.enumerated()), id: \.offset) { _, b in
                     if b.surah == now.surah, b.ayah == now.ayah {
@@ -1112,10 +1232,11 @@ extension View {
 struct ContinueCard: View {
     let sdk: MushafSdk
     @EnvironmentObject private var player: RecitationPlayer
+    @State private var lastPage = ReadingPosition.page   // re-read on coming back to the index
 
     var body: some View {
         let now = player.playing
-        let page = now?.page ?? ReadingPosition.page
+        let page = now?.page ?? lastPage
         NavigationLink(value: Route.book(page)) {
             HStack(spacing: 12) {
                 if let now, let reciter = player.reciter {
@@ -1123,7 +1244,10 @@ struct ContinueCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         let surah = sdk.surahs().first { $0.number == now.ref.surah }?.nameArabic ?? ""
                         Text("سورة \(surah) · الآية \(numeral(Int(now.ref.ayah)))").font(.headline).foregroundStyle(.white)
-                        Text("العودة إلى المصحف · صفحة \(numeral(now.page))").font(.caption).foregroundStyle(Color.mushafGold)
+                        Text(["العودة إلى المصحف · صفحة \(numeral(now.page))",
+                              divisionPlace(sdk.divisionAt(surah: now.ref.surah, ayah: now.ref.ayah))]
+                                .compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(Color.mushafGold).lineLimit(1)
                     }
                     Spacer()
                     Button { player.togglePause() } label: {
@@ -1142,7 +1266,9 @@ struct ContinueCard: View {
                     Image(systemName: "book.fill").foregroundStyle(Color.mushafGold)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("متابعة القراءة").font(.headline).foregroundStyle(.white)
-                        Text("صفحة \(numeral(page))").font(.caption).foregroundStyle(Color.mushafGold)
+                        Text(["صفحة \(numeral(page))", divisionPlace(sdk.divisionOfPage(page: Int32(page)))]
+                                .compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(Color.mushafGold)
                     }
                     Spacer()
                 }
@@ -1150,6 +1276,7 @@ struct ContinueCard: View {
             .padding(.vertical, 6)
         }
         .listRowBackground(Color.mushafGreen)
+        .onAppear { lastPage = ReadingPosition.page }
     }
 }
 
@@ -1195,9 +1322,14 @@ struct BookmarksView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if b.isPage {
                     Text("صفحة \(numeral(Int(b.page)))")
+                    if let place = divisionPlace(sdk.divisionOfPage(page: b.page)) {
+                        Text(place).font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("سورة \(surahNames[b.surah] ?? "") · الآية \(numeral(Int(b.ayah)))")
-                    Text("صفحة \(numeral(Int(b.page)))").font(.caption).foregroundStyle(.secondary)
+                    Text(["صفحة \(numeral(Int(b.page)))", divisionPlace(sdk.divisionAt(surah: b.surah, ayah: b.ayah))]
+                            .compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

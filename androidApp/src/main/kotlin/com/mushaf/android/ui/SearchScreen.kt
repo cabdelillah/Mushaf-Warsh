@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mushaf.shared.MushafSdk
+import com.mushaf.shared.domain.DivisionNames
 import com.mushaf.shared.domain.Ayah
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -125,8 +126,10 @@ fun SearchScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) {
                             .clickable { open(Screen.Book(a.page, AyahRef(a.surah, a.number, a.page))) }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
+                        val place = remember(a.surah, a.number) { sdk.divisionAt(a.surah, a.number)?.let(DivisionNames::place) }
                         Text(
-                            "سورة ${surahNames[a.surah] ?: ""} · الآية ${numeral(a.number)} · صفحة ${numeral(a.page)}",
+                            listOfNotNull("سورة ${surahNames[a.surah] ?: ""} · الآية ${numeral(a.number)} · صفحة ${numeral(a.page)}", place)
+                                .joinToString(" · "),
                             color = Palette.accent, style = MaterialTheme.typography.labelMedium,
                         )
                         Text(

@@ -107,6 +107,17 @@ class MushafSdk(
     fun divisionOfPage(page: Int): Division? =
         repository.ayahsByPage(page).firstOrNull()?.let { divisionIndex.at(it.surah, it.number) }
 
+    /**
+     * The opening words of every eighth (in the order of [divisions]) — for the ajzāʾ and aḥzāb
+     * indexes, as printed indexes list them.
+     */
+    fun divisionOpenings(words: Int): List<String> {
+        val bySurah = HashMap<Int, Map<Int, String>>()
+        return divisionIndex.openings(words) { s, a ->
+            bySurah.getOrPut(s) { repository.ayahs(s).associate { it.number to it.text } }[a]
+        }
+    }
+
     /** The 8 eighths of ḥizb [hizb] (1–60). */
     fun hizb(hizb: Int): List<Division> = divisionIndex.ofHizb(hizb)
 

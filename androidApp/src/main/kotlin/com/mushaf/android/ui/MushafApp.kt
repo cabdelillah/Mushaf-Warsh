@@ -67,15 +67,24 @@ import com.mushaf.android.data.PanelSide
 import com.mushaf.android.data.ThemeMode
 import com.mushaf.shared.MushafSdk
 import com.mushaf.shared.domain.Bookmark
+import com.mushaf.shared.domain.DivisionNames
+import com.mushaf.shared.domain.Surah
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
 
 sealed interface Screen {
     data object Home : Screen
-    data class Book(val page: Int, val select: AyahRef? = null) : Screen
+    /** The book at [page]; [select] opens an āyah's panel, [glow] lights one up for a moment. */
+    data class Book(val page: Int, val select: AyahRef? = null, val glow: AyahRef? = null) : Screen
     data object Bookmarks : Screen
     data object Mutun : Screen
     data class Matn(val category: Int) : Screen
     data object Downloads : Screen
     data object Search : Screen
+    data class Ahzab(val hizb: Int) : Screen
 }
 
 /** The app: a simple screen stack with the system back gesture. */
@@ -89,13 +98,14 @@ fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? 
     when (val screen = stack.last()) {
         Screen.Home -> HomeScreen(sdk, recitation, open)
         is Screen.Book -> key(screen) {
-            BookScreen(sdk, recitation, screen.page, screen.select, back, open, debugFlip.takeIf { screen == launch })
+            BookScreen(sdk, recitation, screen.page, screen.select, back, open, debugFlip.takeIf { screen == launch }, screen.glow)
         }
         Screen.Bookmarks -> BookmarksScreen(sdk, open, back)
         Screen.Mutun -> MutunScreen(sdk, open, back)
         is Screen.Matn -> MatnScreen(sdk, screen.category, back)
         Screen.Downloads -> DownloadsScreen(sdk, back)
         Screen.Search -> SearchScreen(sdk, open, back)
+        is Screen.Ahzab -> AhzabScreen(sdk, screen.hizb, open, back)
     }
 }
 
@@ -168,10 +178,18 @@ private fun AppearanceRow() {
     )
 }
 
+/** The three ways into the book from the index. */
+private enum class IndexTab(val label: String) { SURAHS("السور"), AJZA("الأجزاء"), AHZAB("الأحزاب") }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) -> Unit) {
     val context = LocalContext.current
     val surahs = remember { sdk.surahs() }
+    var tab by rememberSaveable { mutableStateOf(IndexTab.SURAHS) }
+    val divisions = rememberDivisions(sdk)
+    val openJuz = remember { mutableStateListOf<Int>() }
+    val openHizb = remember { mutableStateListOf<Int>() }
     Rtl {
         Scaffold(topBar = { Bar("ورش") }) { padding ->
             LazyColumn(contentPadding = padding) {
@@ -186,20 +204,34 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
                 item { NavRow(Icons.Filled.Download, "التنزيلات: المصحف والتلاوات والتفاسير") { open(Screen.Downloads) } }
                 item { AppearanceRow() }
                 item {
-                    Text("السور", color = Palette.accent, style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
+                    PrimaryTabRow(selectedTabIndex = tab.ordinal, containerColor = Color.Transparent,
+                        contentColor = Palette.accent, modifier = Modifier.padding(top = 8.dp)) {
+                        IndexTab.entries.forEach { t ->
+                            Tab(selected = tab == t, onClick = { tab = t },
+                                text = { Text(t.label, style = MaterialTheme.typography.titleSmall) },
+                                unselectedContentColor = Palette.muted)
+                        }
+                    }
                 }
-                items(surahs, key = { it.number }) { s ->
-                    ListItem(
-                        headlineContent = { Text(s.nameArabic, fontSize = 20.sp) },
-                        leadingContent = { Text(numeral(s.number), color = Palette.muted) },
-                        // Opens the book at the page this sūrah begins on.
-                        modifier = Modifier.clickable { open(Screen.Book(sdk.pageForSurah(s.number))) },
-                    )
-                    HorizontalDivider()
+                when (tab) {
+                    IndexTab.SURAHS -> surahItems(sdk, surahs, open)
+                    IndexTab.AJZA -> divisions?.let { ajzaItems(it, openJuz, open) }
+                    IndexTab.AHZAB -> divisions?.let { ahzabItems(it, openHizb, open) }
                 }
             }
         }
+    }
+}
+
+private fun LazyListScope.surahItems(sdk: MushafSdk, surahs: List<Surah>, open: (Screen) -> Unit) {
+    items(surahs, key = { it.number }) { s ->
+        ListItem(
+            headlineContent = { Text(s.nameArabic, fontSize = 20.sp) },
+            leadingContent = { Text(numeral(s.number), color = Palette.muted) },
+            // Opens the book at the page this sūrah begins on.
+            modifier = Modifier.clickable { open(Screen.Book(sdk.pageForSurah(s.number))) },
+        )
+        HorizontalDivider()
     }
 }
 
@@ -225,7 +257,13 @@ fun BookmarksScreen(sdk: MushafSdk, open: (Screen) -> Unit, onBack: () -> Unit) 
                             Text(if (b.isPage) "صفحة ${numeral(b.page)}"
                                  else "سورة ${names[b.surah] ?: ""} · الآية ${numeral(b.ayah)}")
                         },
-                        supportingContent = { if (!b.isPage) Text("صفحة ${numeral(b.page)}") },
+                        supportingContent = {
+                            val place = remember(b.id) {
+                                (if (b.isPage) sdk.divisionOfPage(b.page) else sdk.divisionAt(b.surah, b.ayah))
+                                    ?.let(DivisionNames::place)
+                            }
+                            Text(listOfNotNull(if (b.isPage) null else "صفحة ${numeral(b.page)}", place).joinToString(" · "))
+                        },
                         leadingContent = {
                             Icon(if (b.isPage) Icons.Filled.Bookmark else Icons.Filled.FormatQuote, null, tint = Palette.accent)
                         },
@@ -299,6 +337,7 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
     val paused by recitation.isPaused.collectAsState()
     val now = playing
     val lastPage = remember { ReadingPosition.page(context) }
+    val lastPlace = remember(lastPage) { sdk.divisionOfPage(lastPage)?.let(DivisionNames::place) }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Green,
@@ -314,7 +353,9 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
                 Column(Modifier.weight(1f)) {
                     val surah = remember(now.surah) { sdk.surahs().firstOrNull { it.number == now.surah }?.nameArabic ?: "" }
                     Text("سورة $surah · الآية ${numeral(now.ayah)}", color = Color.White, style = MaterialTheme.typography.titleSmall)
-                    Text("العودة إلى المصحف · صفحة ${numeral(now.page)}", color = Gold, style = MaterialTheme.typography.labelMedium)
+                    val place = remember(now.surah, now.ayah) { sdk.divisionAt(now.surah, now.ayah)?.let(DivisionNames::place) }
+                    Text(listOfNotNull("العودة إلى المصحف · صفحة ${numeral(now.page)}", place).joinToString(" · "),
+                        color = Gold, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = recitation::togglePause) {
                     Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (paused) "استمرار" else "إيقاف مؤقت", tint = Gold)
@@ -327,7 +368,8 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text("متابعة القراءة", color = Color.White, style = MaterialTheme.typography.titleSmall)
-                    Text("صفحة ${numeral(lastPage)}", color = Gold, style = MaterialTheme.typography.labelMedium)
+                    Text(listOfNotNull("صفحة ${numeral(lastPage)}", lastPlace).joinToString(" · "),
+                        color = Gold, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
