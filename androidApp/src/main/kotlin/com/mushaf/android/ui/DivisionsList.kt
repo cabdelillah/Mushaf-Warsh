@@ -1,7 +1,18 @@
 package com.mushaf.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,27 +93,33 @@ fun rememberCurrentEighth(sdk: MushafSdk): Int? {
 /**
  * «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card listing its 8 eighths like the contents
  * of a printed muṣḥaf — each with the words it begins with and its page, the quarters marked as the
- * margin marks them (◔ ◑ ◕). Tap a row to open the book there. The ḥizb being read has a gold
- * border, and the eighth the reader is in is lit.
+ * margin marks them (◔ ◑ ◕). Tap a row to open the book there. A card shows only the ḥizb's own
+ * row until opened ([expanded] holds the open aḥzāb). The ḥizb being read has a gold border, and the
+ * eighth the reader is in is lit.
  */
-fun LazyListScope.ahzabItems(data: DivisionsData, current: Int?, open: (Screen) -> Unit) {
+fun LazyListScope.ahzabItems(data: DivisionsData, current: Int?, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit) {
     for (juz in 1..30) {
         item(key = "juz-$juz") { JuzHeading(juz) }
         for (hizb in juz * 2 - 1..juz * 2) {
             item(key = "hizb-$hizb") {
                 val first = (hizb - 1) * 8
-                DivisionCard(data, DivisionNames.hizb(hizb), (first until first + 8).toList(), current, open)
+                DivisionCard(data, DivisionNames.hizb(hizb), (first until first + 8).toList(), current, open,
+                    expanded = hizb in expanded, onToggle = { expanded.toggle(hizb) })
             }
         }
     }
 }
 
-/** «الأجزاء»: the 30 ajzāʾ as cards listing their 8 quarters — the two aḥzāb named where they begin. */
-fun LazyListScope.ajzaItems(data: DivisionsData, current: Int?, open: (Screen) -> Unit) {
+/**
+ * «الأجزاء»: the 30 ajzāʾ as cards, opening onto their 8 quarters — the two aḥzāb named where they
+ * begin. [expanded] holds the open ajzāʾ.
+ */
+fun LazyListScope.ajzaItems(data: DivisionsData, current: Int?, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit) {
     for (juz in 1..30) {
         item(key = "juz-$juz") {
             val first = (juz - 1) * 16
-            DivisionCard(data, DivisionNames.juz(juz), (first until first + 16 step 2).toList(), current, open, nameAhzab = true)
+            DivisionCard(data, DivisionNames.juz(juz), (first until first + 16 step 2).toList(), current, open,
+                expanded = juz in expanded, onToggle = { expanded.toggle(juz) }, nameAhzab = true)
         }
     }
 }
@@ -112,12 +129,13 @@ fun LazyListScope.ajzaItems(data: DivisionsData, current: Int?, open: (Screen) -
 fun AhzabScreen(sdk: MushafSdk, hizb: Int, open: (Screen) -> Unit, onBack: () -> Unit) {
     val data = rememberDivisions(sdk)
     val current = rememberCurrentEighth(sdk)
+    val expanded = remember { mutableStateListOf(hizb) }
     // At the heading of the ḥizb's juzʾ: a heading and two aḥzāb for each juzʾ above.
     val state = rememberLazyListState(initialFirstVisibleItemIndex = 3 * ((hizb - 1) / 2))
     Rtl {
         Scaffold(topBar = { Bar("الأحزاب", onBack) }) { padding ->
             LazyColumn(state = state, contentPadding = padding) {
-                if (data != null) ahzabItems(data, current, open)
+                if (data != null) ahzabItems(data, current, expanded, open)
             }
         }
     }
@@ -131,10 +149,18 @@ private fun JuzHeading(juz: Int) {
     )
 }
 
+private fun SnapshotStateList<Int>.toggle(n: Int) { if (n in this) remove(n) else add(n) }
+
+/** The open cards: at first, the ḥizb and juzʾ the reader is in. */
+@Composable
+fun rememberOpenCards(current: Int?, perCard: Int): SnapshotStateList<Int> =
+    remember(current) { mutableStateListOf<Int>().apply { current?.let { add(it / perCard + 1) } } }
+
 /**
- * A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number). The row
- * the reader is in — the last one at or before [current] — is lit; with [nameAhzab], rows where a
- * ḥizb begins say which.
+ * A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number) — only
+ * the first until [expanded]; the heading opens and closes it ([onToggle]). The row the reader is
+ * in — the last one at or before [current] — is lit; with [nameAhzab], rows where a ḥizb begins say
+ * which.
  */
 @Composable
 private fun DivisionCard(
@@ -143,6 +169,8 @@ private fun DivisionCard(
     rows: List<Int>,
     current: Int?,
     open: (Screen) -> Unit,
+    expanded: Boolean,
+    onToggle: () -> Unit,
     nameAhzab: Boolean = false,
 ) {
     val start = data.all[rows.first()]
@@ -158,7 +186,10 @@ private fun DivisionCard(
             .border(if (here) 1.5.dp else 0.5.dp, if (here) Gold else Palette.muted.copy(alpha = 0.25f), shape)
             .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
     ) {
-        Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggle).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(title, color = Palette.accent, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
             if (here) Text("  ·  أنت هنا", color = Gold, style = MaterialTheme.typography.labelMedium)
             Text(
@@ -166,10 +197,18 @@ private fun DivisionCard(
                 style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
+            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                if (expanded) "إخفاء الأثمان" else "إظهار الأثمان", tint = Palette.muted,
+                modifier = Modifier.padding(start = 6.dp).size(22.dp))
         }
-        for (n in rows) {
+        @Composable
+        fun row(n: Int) {
             val d = data.all[n]
             ContentsRow(data, d, lit = n == lit, tag = if (nameAhzab && d.startsHizb) DivisionNames.hizb(d.hizb) else null, open)
+        }
+        row(rows.first())
+        AnimatedVisibility(expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Column { for (n in rows.drop(1)) row(n) }
         }
     }
 }

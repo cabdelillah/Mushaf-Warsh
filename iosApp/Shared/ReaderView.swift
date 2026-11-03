@@ -48,6 +48,8 @@ struct ReaderView: View {
     @State private var indexTab = ReaderView.launchTab()
     @State private var divisions: DivisionsData?
     @State private var current: Int?           // the eighth being read, marked in the ajzāʾ and aḥzāb
+    @State private var openJuz: Set<Int> = []   // the cards open in the ajzāʾ and aḥzāb
+    @State private var openHizb: Set<Int> = []
     @AppStorage(ThemeMode.storageKey) private var appearance = ThemeMode.system
     @AppStorage(PanelSide.storageKey) private var panelSide = PanelSide.left
 
@@ -145,15 +147,18 @@ struct ReaderView: View {
                 }
                 switch indexTab {
                 case .surahs: surahSection
-                case .ajza: if let divisions { AjzaSections(data: divisions, current: current, open: { path.append($0) }) }
-                case .ahzab: if let divisions { AhzabSections(data: divisions, current: current, open: { path.append($0) }) }
+                case .ajza: if let divisions { AjzaSections(data: divisions, current: current, expanded: $openJuz, open: { path.append($0) }) }
+                case .ahzab: if let divisions { AhzabSections(data: divisions, current: current, expanded: $openHizb, open: { path.append($0) }) }
                 }
             }
             .onChange(of: indexTab) { _, tab in
                 if tab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
             .onAppear {
-                current = currentEighth(sdk)
+                // The ḥizb and juzʾ the reader is in open of themselves.
+                let now = currentEighth(sdk)
+                if let now, now != current { openHizb.insert(now / 8 + 1); openJuz.insert(now / 16 + 1) }
+                current = now
                 if indexTab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
             }
             .navigationTitle("ورش")

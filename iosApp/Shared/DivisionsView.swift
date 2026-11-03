@@ -40,11 +40,13 @@ func currentEighth(_ sdk: MushafSdk) -> Int? {
 
 /// «الأحزاب»: the 60 aḥzāb under their 30 ajzāʾ, each a card listing its 8 eighths like the contents
 /// of a printed muṣḥaf — each with the words it begins with and its page, the quarters marked as the
-/// margin marks them (◔ ◑ ◕). Tap a row to open the book there. The ḥizb being read has a gold
-/// border, and the eighth the reader is in is lit.
+/// margin marks them (◔ ◑ ◕). Tap a row to open the book there. A card shows only the ḥizb's own
+/// row until opened ([expanded] holds the open aḥzāb). The ḥizb being read has a gold border, and the
+/// eighth the reader is in is lit.
 struct AhzabSections: View {
     let data: DivisionsData
     let current: Int?
+    @Binding var expanded: Set<Int>
     let open: (Route) -> Void
 
     var body: some View {
@@ -53,7 +55,8 @@ struct AhzabSections: View {
                 ForEach([juz * 2 - 1, juz * 2], id: \.self) { hizb in
                     let first = (hizb - 1) * 8
                     DivisionCard(data: data, title: DivisionNames.shared.hizb(n: Int32(hizb)),
-                                 rows: Array(first..<first + 8), current: current, open: open)
+                                 rows: Array(first..<first + 8), current: current, open: open,
+                                 expanded: expanded.contains(hizb)) { expanded.toggle(hizb) }
                 }
             }
             .id("juz-\(juz)")
@@ -61,10 +64,12 @@ struct AhzabSections: View {
     }
 }
 
-/// «الأجزاء»: the 30 ajzāʾ as cards listing their 8 quarters — the two aḥzāb named where they begin.
+/// «الأجزاء»: the 30 ajzāʾ as cards, opening onto their 8 quarters — the two aḥzāb named where they
+/// begin. [expanded] holds the open ajzāʾ.
 struct AjzaSections: View {
     let data: DivisionsData
     let current: Int?
+    @Binding var expanded: Set<Int>
     let open: (Route) -> Void
 
     var body: some View {
@@ -73,7 +78,7 @@ struct AjzaSections: View {
                 let first = (juz - 1) * 16
                 DivisionCard(data: data, title: DivisionNames.shared.juz(n: Int32(juz)),
                              rows: Array(stride(from: first, to: first + 16, by: 2)), current: current,
-                             open: open, nameAhzab: true)
+                             open: open, expanded: expanded.contains(juz), nameAhzab: true) { expanded.toggle(juz) }
             }
         }
     }
@@ -86,11 +91,19 @@ struct AhzabView: View {
     let open: (Route) -> Void
     @State private var data: DivisionsData?
     @State private var current: Int?
+    @State private var expanded: Set<Int>
+
+    init(sdk: MushafSdk, hizb: Int, open: @escaping (Route) -> Void) {
+        self.sdk = sdk
+        self.hizb = hizb
+        self.open = open
+        _expanded = State(initialValue: [hizb])
+    }
 
     var body: some View {
         ScrollViewReader { scroll in
             List {
-                if let data { AhzabSections(data: data, current: current, open: open) }
+                if let data { AhzabSections(data: data, current: current, expanded: $expanded, open: open) }
             }
             .onAppear {
                 data = DivisionsData.of(sdk)
@@ -103,16 +116,25 @@ struct AhzabView: View {
     }
 }
 
-/// A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number). The
-/// row the reader is in — the last one at or before [current] — is lit; with [nameAhzab], rows where
-/// a ḥizb begins say which.
+extension Set where Element == Int {
+    mutating func toggle(_ n: Int) {
+        withAnimation(.easeInOut(duration: 0.2)) { if contains(n) { remove(n) } else { insert(n) } }
+    }
+}
+
+/// A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number) — only
+/// the first until [expanded]; the heading opens and closes it ([onToggle]). The row the reader is in
+/// — the last one at or before [current] — is lit; with [nameAhzab], rows where a ḥizb begins say
+/// which.
 private struct DivisionCard: View {
     let data: DivisionsData
     let title: String
     let rows: [Int]
     let current: Int?
     let open: (Route) -> Void
+    let expanded: Bool
     var nameAhzab = false
+    let onToggle: () -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -122,14 +144,22 @@ private struct DivisionCard: View {
         let here = current.map { (rows[0]...end).contains($0) } ?? false
         let lit = here ? rows.last { $0 <= current! } : nil
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(title).font(.headline).foregroundStyle(palette.accent)
-                if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
-                Spacer(minLength: 8)
-                Text("سورة \(data.surahNames[start.surah] ?? "")").font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+            Button(action: onToggle) {
+                HStack(spacing: 6) {
+                    Text(title).font(.headline).foregroundStyle(palette.accent)
+                    if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
+                    Spacer(minLength: 8)
+                    Text("سورة \(data.surahNames[start.surah] ?? "")").font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold)).foregroundStyle(palette.muted)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                }
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 6).padding(.bottom, 4)
-            ForEach(rows, id: \.self) { n in
+            .buttonStyle(.borderless)
+            .help(expanded ? "إخفاء الأثمان" : "إظهار الأثمان")
+            ForEach(expanded ? rows : [rows[0]], id: \.self) { n in
                 let d = data.all[n]
                 row(d, lit: n == lit, tag: nameAhzab && d.startsHizb ? DivisionNames.shared.hizb(n: d.hizb) : nil, palette)
             }
