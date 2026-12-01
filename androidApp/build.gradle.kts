@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -9,11 +11,12 @@ android {
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
-        applicationId = "com.mushaf.android"
+        // The app's id on Google Play: permanent once published.
+        applicationId = "com.mushafwarsh.android"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "1.0.0"
     }
 
     buildFeatures {
@@ -37,6 +40,20 @@ android {
         }
     }
 
+    // The Google Play upload key, made once by tools/make-upload-key.sh: the key file sits outside the
+    // project and its details in keystore.properties here, both kept out of git. Without them
+    // (another machine, a fresh clone) release builds are signed with the debug key instead.
+    val upload = rootProject.file("keystore.properties").takeIf { it.exists() }
+        ?.let { file -> Properties().apply { file.inputStream().use(::load) } }
+    signingConfigs {
+        if (upload != null) create("upload") {
+            storeFile = file(upload.getProperty("storeFile"))
+            storePassword = upload.getProperty("storePassword")
+            keyAlias = upload.getProperty("keyAlias")
+            keyPassword = upload.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         // The build to use and share: optimised (R8) and not debuggable — Compose runs several times
         // faster than in a debug build, which matters most on older phones.
@@ -44,9 +61,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // DEV-ONLY: signed with this machine's debug key, so it installs over a debug build and
-            // testers can sideload it. A store release needs its own upload key.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
         }
     }
 }
