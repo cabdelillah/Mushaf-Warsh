@@ -1,5 +1,8 @@
 package com.mushaf.android.ui
 
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.displayCutout
 import kotlin.math.floor
@@ -330,19 +333,24 @@ fun BookScreen(
     var crossing by remember { mutableStateOf<String?>(null) }
     var lastShown by remember { mutableIntStateOf(current) }
     LaunchedEffect(current) {
-        val before = lastShown
-        lastShown = current
-        if (before == current || abs(current - before) > step) return@LaunchedEffect   // opened, or a jump
-        val shown = if (spread) current..current + 1 else current..current
-        val begun = sdk.divisions().filter { it.page in shown && it.startsQuarter }
-        val d = (if (current > before) begun.firstOrNull() else begun.lastOrNull()) ?: return@LaunchedEffect
-        crossing = when {
-            d.startsHizb && d.hizb % 2 == 1 -> "بداية ${DivisionNames.juz(d.juz)} · ${DivisionNames.hizb(d.hizb)}"
-            d.startsHizb -> "بداية ${DivisionNames.hizb(d.hizb)}"
-            else -> DivisionNames.place(d)
+        // Whatever happens to this turn's note — shown its time, cut short by another turn, or none
+        // to show — it goes: a turn on before it had gone used to leave it on the page for good.
+        try {
+            val before = lastShown
+            lastShown = current
+            if (before == current || abs(current - before) > step) return@LaunchedEffect   // opened, or a jump
+            val shown = if (spread) current..current + 1 else current..current
+            val begun = sdk.divisions().filter { it.page in shown && it.startsQuarter }
+            val d = (if (current > before) begun.firstOrNull() else begun.lastOrNull()) ?: return@LaunchedEffect
+            crossing = when {
+                d.startsHizb && d.hizb % 2 == 1 -> "بداية ${DivisionNames.juz(d.juz)} · ${DivisionNames.hizb(d.hizb)}"
+                d.startsHizb -> "بداية ${DivisionNames.hizb(d.hizb)}"
+                else -> DivisionNames.place(d)
+            }
+            delay(2600)
+        } finally {
+            crossing = null
         }
-        delay(2600)
-        crossing = null
     }
 
     val pageMarked = remember(current, bookmarkVersion) { sdk.isBookmarked(current, 0, 0) }
@@ -532,7 +540,12 @@ fun BookScreen(
                         if (chrome) WindowInsets.safeDrawing.getTop(this).toDp() + 72.dp
                         else max((container.height - pageHeightPx) / 2f - 20.dp.toPx(), cutout + 4.dp.toPx()).toDp()
                     }
-                    AnimatedVisibility(crossing != null, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+                    AnimatedVisibility(
+                        crossing != null, Modifier.align(Alignment.TopCenter),
+                        // Drops in from above, and lifts away.
+                        enter = fadeIn(tween(200)) + slideInVertically(Motion.spring()) { -it } + scaleIn(Motion.spring(), initialScale = 0.9f),
+                        exit = fadeOut(tween(260)) + slideOutVertically(tween(260)) { -it / 2 },
+                    ) {
                         Surface(
                             shape = RoundedCornerShape(50), color = Green.copy(alpha = 0.94f), shadowElevation = 4.dp,
                             modifier = Modifier.padding(top = noteTop),
@@ -542,7 +555,12 @@ fun BookScreen(
                                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp))
                         }
                     }
-                    AnimatedVisibility(chrome && playing != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+                    AnimatedVisibility(
+                        chrome && playing != null, Modifier.align(Alignment.BottomCenter),
+                        // Rises from the bottom edge, and sinks back.
+                        enter = slideInVertically(Motion.spring()) { it } + fadeIn(tween(160)),
+                        exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(200)),
+                    ) {
                         MiniPlayer(sdk, recitation, paused, onOpen = { playerSettings = true })
                     }
                     error?.let { message ->

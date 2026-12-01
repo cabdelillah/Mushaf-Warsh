@@ -48,6 +48,17 @@ class PageLayoutTest {
     }
 
     @Test
+    fun opensAPageWhoseFrameLinesFallInsideTheColumn() {
+        // Pages 497 and 533: the frame sits a few pixels further in, its thin inner lines inside the
+        // usual text column, running top to bottom across every gap.
+        val (pixels, w, h) = page(1)
+        for (y in 0 until h) for (x in listOf(40, 1219)) pixels[y * w + x] = ink
+        val result = assertNotNull(PageLayout.lay(pixels, w, h, boxes, height = h + 280))
+        assertEquals(14, result.opened)
+        assertEquals(h + 280, inkRows(result.pixels, w, h + 280, x = 40).size)   // the frame line runs on, unbroken
+    }
+
+    @Test
     fun worksAtAnyResolution() {
         val (pixels, w, h) = page(2)
         val result = assertNotNull(PageLayout.lay(pixels, w, h, boxes, height = h + 560))

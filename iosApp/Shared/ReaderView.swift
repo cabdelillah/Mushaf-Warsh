@@ -112,51 +112,52 @@ struct ReaderView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                // Back in the index by mistake? The way back to the page — or to the recitation.
-                Section { ContinueCard(sdk: sdk) }
-                Section {
-                    NavigationLink(value: Route.book(ReadingPosition.page)) {
-                        Label("المصحف", systemImage: "book")
+            // Drawn by hand rather than as a List, so the ajzāʾ and aḥzāb cards can open and close
+            // with a spring (a List snaps a row to its new height) and the tabs cross-fade.
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    // Back in the index by mistake? The way back to the page — or to the recitation.
+                    ContinueCard(sdk: sdk).padding(.horizontal, 16)
+                    IndexGroup {
+                        IndexLink(Route.book(ReadingPosition.page), "المصحف", "book")
+                        IndexDivider()
+                        IndexLink(.mutun, "متون التجويد والقراءات", "text.book.closed")
+                        IndexDivider()
+                        IndexLink(.search, "البحث في القرآن", "magnifyingglass")
+                        IndexDivider()
+                        IndexLink(.bookmarks, "العلامات", "bookmark")
+                        IndexDivider()
+                        IndexLink(.downloads, "التنزيلات: المصحف والتلاوات والتفاسير", "arrow.down.circle")
+                        IndexDivider()
+                        IndexLink(.settings, "الإعدادات", "gearshape")
                     }
-                    NavigationLink(value: Route.mutun) {
-                        Label("متون التجويد والقراءات", systemImage: "text.book.closed")
-                    }
-                    NavigationLink(value: Route.search) {
-                        Label("البحث في القرآن", systemImage: "magnifyingglass")
-                    }
-                    NavigationLink(value: Route.bookmarks) {
-                        Label("العلامات", systemImage: "bookmark")
-                    }
-                    NavigationLink(value: Route.downloads) {
-                        Label("التنزيلات: المصحف والتلاوات والتفاسير", systemImage: "arrow.down.circle")
-                    }
-                    NavigationLink(value: Route.settings) {
-                        Label("الإعدادات", systemImage: "gearshape")
-                    }
-                }
-                // The three ways into the book: by sūrah, juzʾ or ḥizb.
-                Section {
-                    Picker("الفهرس", selection: $indexTab) {
+                    // The three ways into the book: by sūrah, juzʾ or ḥizb.
+                    Picker("الفهرس", selection: $indexTab.animation(.easeInOut(duration: 0.25))) {
                         ForEach(IndexTab.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                }
-                switch indexTab {
-                case .surahs: surahSection
-                case .ajza:
-                    if let divisions {
-                        AjzaSections(data: divisions, current: current, expanded: $openJuz, open: { path.append($0) },
-                                     listen: listen(player, open: { path.append($0) }))
+                    .padding(.horizontal, 16)
+                    Group {
+                        switch indexTab {
+                        case .surahs: surahSection
+                        case .ajza:
+                            if let divisions {
+                                AjzaSections(data: divisions, current: current, expanded: $openJuz, open: { path.append($0) },
+                                             listen: listen(player, open: { path.append($0) }))
+                            }
+                        case .ahzab:
+                            if let divisions {
+                                AhzabSections(data: divisions, current: current, expanded: $openHizb, open: { path.append($0) },
+                                              listen: listen(player, open: { path.append($0) }))
+                            }
+                        }
                     }
-                case .ahzab:
-                    if let divisions {
-                        AhzabSections(data: divisions, current: current, expanded: $openHizb, open: { path.append($0) },
-                                      listen: listen(player, open: { path.append($0) }))
-                    }
+                    .transition(.opacity)
                 }
+                .padding(.vertical, 12)
             }
+            .background(Color.groupedBackground)
             .id(arabicDigits)
             .onChange(of: indexTab) { _, tab in
                 if tab != .surahs, divisions == nil { divisions = DivisionsData.of(sdk) }
@@ -192,17 +193,19 @@ struct ReaderView: View {
     }
 
     private var surahSection: some View {
-        Section("السور") {
-            ForEach(sdk.surahs(), id: \.number) { surah in
+        IndexGroup(title: "السور") {
+            let surahs = sdk.surahs()
+            ForEach(surahs, id: \.number) { surah in
                 // Open the book at the page this sūrah begins on.
                 NavigationLink(value: Route.book(Int(sdk.pageForSurah(surah: surah.number)))) {
-                    HStack(spacing: 14) {
+                    IndexRow {
                         Text(numeral(Int(surah.number))).foregroundStyle(.secondary).monospacedDigit()
                             .frame(minWidth: 28, alignment: .leading)
                         Text(surah.nameArabic).font(.title3)
-                        Spacer()
                     }
                 }
+                .buttonStyle(RowPress())
+                if surah.number != surahs.last?.number { IndexDivider(inset: 58) }
             }
         }
     }
@@ -1356,45 +1359,55 @@ struct ContinueCard: View {
     var body: some View {
         let now = player.playing
         let page = now?.page ?? lastPage
-        NavigationLink(value: Route.book(page)) {
-            HStack(spacing: 12) {
-                if let now, let reciter = player.reciter {
-                    ReciterAvatar(reciter: reciter, size: 40)
-                    VStack(alignment: .leading, spacing: 2) {
-                        let surah = sdk.surahs().first { $0.number == now.ref.surah }?.nameArabic ?? ""
-                        Text("سورة \(surah) · الآية \(numeral(Int(now.ref.ayah)))").font(.headline).foregroundStyle(.white)
-                        Text(["العودة إلى المصحف · صفحة \(numeral(now.page))",
-                              divisionPlace(sdk.divisionAt(surah: now.ref.surah, ayah: now.ref.ayah))]
-                                .compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(Color.mushafGold).lineLimit(1)
+        HStack(spacing: 12) {
+            NavigationLink(value: Route.book(page)) {
+                HStack(spacing: 12) {
+                    if let now, let reciter = player.reciter {
+                        ReciterAvatar(reciter: reciter, size: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            let surah = sdk.surahs().first { $0.number == now.ref.surah }?.nameArabic ?? ""
+                            Text("سورة \(surah) · الآية \(numeral(Int(now.ref.ayah)))").font(.headline).foregroundStyle(.white)
+                                .contentTransition(.numericText())
+                            Text(["العودة إلى المصحف · صفحة \(numeral(now.page))",
+                                  divisionPlace(sdk.divisionAt(surah: now.ref.surah, ayah: now.ref.ayah))]
+                                    .compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(Color.mushafGold).lineLimit(1)
+                        }
+                    } else {
+                        Image(systemName: "book.fill").foregroundStyle(Color.mushafGold)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("متابعة القراءة").font(.headline).foregroundStyle(.white)
+                            Text(["صفحة \(numeral(page))", divisionPlace(sdk.divisionOfPage(page: Int32(page)))]
+                                    .compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(Color.mushafGold)
+                        }
                     }
-                    Spacer()
-                    Button { player.togglePause() } label: {
-                        Image(systemName: player.isPaused ? "play.fill" : "pause.fill").font(.title3).foregroundStyle(Color.mushafGold)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(player.isPaused ? "استمرار" : "إيقاف مؤقت")
-                    Button { player.stop() } label: {
-                        Image(systemName: "xmark").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
-                    }
-                    .buttonStyle(.borderless)
-                    .help("إيقاف التلاوة")
-                } else {
-                    Image(systemName: "book.fill").foregroundStyle(Color.mushafGold)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("متابعة القراءة").font(.headline).foregroundStyle(.white)
-                        Text(["صفحة \(numeral(page))", divisionPlace(sdk.divisionOfPage(page: Int32(page)))]
-                                .compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(Color.mushafGold)
-                    }
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 6)
+            .buttonStyle(PressScale(scale: 0.98))
+            if now != nil {
+                Button { player.togglePause() } label: {
+                    Image(systemName: player.isPaused ? "play.fill" : "pause.fill").font(.title3).foregroundStyle(Color.mushafGold)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(PressScale())
+                .help(player.isPaused ? "استمرار" : "إيقاف مؤقت")
+                Button { player.stop() } label: {
+                    Image(systemName: "xmark").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(PressScale())
+                .help("إيقاف التلاوة")
+            }
         }
-        .listRowBackground(Color.mushafGreen)
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(Color.mushafGreen, in: RoundedRectangle(cornerRadius: 14))
+        // Starting or stopping a recitation turns the card over to the other face.
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: now == nil)
         .onAppear { lastPage = ReadingPosition.page }
     }
 }

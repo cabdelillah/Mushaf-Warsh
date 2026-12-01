@@ -1,5 +1,11 @@
 package com.mushaf.android.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.slideInVertically
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -133,12 +139,13 @@ fun LazyListScope.ahzabItems(
     data: DivisionsData, current: Int?, expanded: SnapshotStateList<Int>, open: (Screen) -> Unit, listen: Listen,
 ) {
     for (juz in 1..30) {
-        item(key = "juz-$juz") { JuzHeading(juz) }
+        item(key = "juz-$juz") { JuzHeading(juz, Modifier.animateItem()) }
         for (hizb in juz * 2 - 1..juz * 2) {
             item(key = "hizb-$hizb") {
                 val first = (hizb - 1) * 8
                 DivisionCard(data, DivisionNames.hizb(hizb), (first until first + 8).toList(), current, open, listen,
-                    whole = PlayScope.HIZB, expanded = hizb in expanded, onToggle = { expanded.toggle(hizb) })
+                    whole = PlayScope.HIZB, expanded = hizb in expanded, onToggle = { expanded.toggle(hizb) },
+                    modifier = Modifier.animateItem())
             }
         }
     }
@@ -155,7 +162,8 @@ fun LazyListScope.ajzaItems(
         item(key = "juz-$juz") {
             val first = (juz - 1) * 16
             DivisionCard(data, DivisionNames.juz(juz), (first until first + 16 step 2).toList(), current, open, listen,
-                whole = PlayScope.JUZ, expanded = juz in expanded, onToggle = { expanded.toggle(juz) }, nameAhzab = true)
+                whole = PlayScope.JUZ, expanded = juz in expanded, onToggle = { expanded.toggle(juz) }, nameAhzab = true,
+                modifier = Modifier.animateItem())
         }
     }
 }
@@ -178,10 +186,10 @@ fun AhzabScreen(sdk: MushafSdk, recitation: RecitationController, hizb: Int, ope
 }
 
 @Composable
-private fun JuzHeading(juz: Int) {
+private fun JuzHeading(juz: Int, modifier: Modifier = Modifier) {
     Text(
         DivisionNames.juz(juz), color = Palette.muted, style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+        modifier = modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
     )
 }
 
@@ -216,18 +224,23 @@ private fun DivisionCard(
     expanded: Boolean,
     onToggle: () -> Unit,
     nameAhzab: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val start = data.all[rows.first()]
     val here = current != null && current in rows.first()..rows.last() + (if (nameAhzab) 1 else 0)
     val lit = if (here) rows.last { it <= current!! } else null
     val shape = RoundedCornerShape(14.dp)
+    // "You are here" moving on (with a recitation) shades the card over rather than snapping.
+    val fill by animateColorAsState(if (here) Gold.copy(alpha = 0.10f) else Palette.tint.copy(alpha = 0.35f), tween(300), label = "fill")
+    val edge by animateColorAsState(if (here) Gold else Palette.muted.copy(alpha = 0.25f), tween(300), label = "edge")
+    val turn by animateFloatAsState(if (expanded) 180f else 0f, Motion.spring(), label = "chevron")
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(shape)
-            .background(if (here) Gold.copy(alpha = 0.10f) else Palette.tint.copy(alpha = 0.35f))
-            .border(if (here) 1.5.dp else 0.5.dp, if (here) Gold else Palette.muted.copy(alpha = 0.25f), shape)
+            .background(fill)
+            .border(if (here) 1.5.dp else 0.5.dp, edge, shape)
             .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
     ) {
         Row(
@@ -244,9 +257,9 @@ private fun DivisionCard(
             IconButton(onClick = { listen(start, whole) }, modifier = Modifier.padding(start = 2.dp).size(36.dp)) {
                 Icon(Icons.Filled.PlayCircle, "استمع إلى $title", tint = Palette.accent, modifier = Modifier.size(24.dp))
             }
-            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            Icon(Icons.Filled.ExpandMore,
                 if (expanded) "إخفاء الأثمان" else "إظهار الأثمان", tint = Palette.muted,
-                modifier = Modifier.padding(start = 6.dp).size(22.dp))
+                modifier = Modifier.padding(start = 6.dp).size(22.dp).graphicsLayer { rotationZ = turn })
         }
         @Composable
         fun row(n: Int) {
@@ -254,8 +267,21 @@ private fun DivisionCard(
             ContentsRow(data, d, lit = n == lit, tag = if (nameAhzab && d.startsHizb) DivisionNames.hizb(d.hizb) else null, open, listen)
         }
         row(rows.first())
-        AnimatedVisibility(expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Column { for (n in rows.drop(1)) row(n) }
+        // The card grows with a spring as its rows come in one after another, sliding from under
+        // the row above; closing, they fade together as it shrinks.
+        AnimatedVisibility(
+            expanded,
+            enter = expandVertically(Motion.spring(), expandFrom = Alignment.Top),
+            exit = shrinkVertically(Motion.spring(), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
+        ) {
+            Column {
+                rows.drop(1).forEachIndexed { i, n ->
+                    Box(Modifier.animateEnterExit(
+                        enter = fadeIn(tween(220, delayMillis = 20 * i)) + slideInVertically(Motion.spring()) { -it / 3 },
+                        exit = ExitTransition.None,
+                    )) { row(n) }
+                }
+            }
         }
     }
 }

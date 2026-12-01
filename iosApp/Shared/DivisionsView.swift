@@ -66,12 +66,18 @@ struct AhzabSections: View {
 
     var body: some View {
         ForEach(1...30, id: \.self) { juz in
-            Section(DivisionNames.shared.juz(n: Int32(juz))) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(DivisionNames.shared.juz(n: Int32(juz))).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 32).padding(.top, 6)
                 ForEach([juz * 2 - 1, juz * 2], id: \.self) { hizb in
                     let first = (hizb - 1) * 8
                     DivisionCard(data: data, title: DivisionNames.shared.hizb(n: Int32(hizb)),
                                  rows: Array(first..<first + 8), current: current, open: open, listen: listen,
-                                 whole: .hizb, expanded: expanded.contains(hizb)) { expanded.toggle(hizb) }
+                                 whole: .hizb, expanded: expanded.contains(hizb)) {
+                        // The animation wraps the write itself: a binding is set only after a mutating
+                        // call returns, outside any animation inside it.
+                        withAnimation(cardSpring) { expanded.toggle(hizb) }
+                    }
                 }
             }
             .id("juz-\(juz)")
@@ -89,14 +95,12 @@ struct AjzaSections: View {
     let listen: Listen
 
     var body: some View {
-        Section {
-            ForEach(1...30, id: \.self) { juz in
-                let first = (juz - 1) * 16
-                DivisionCard(data: data, title: DivisionNames.shared.juz(n: Int32(juz)),
-                             rows: Array(stride(from: first, to: first + 16, by: 2)), current: current,
-                             open: open, listen: listen, whole: .juz, expanded: expanded.contains(juz),
-                             nameAhzab: true) { expanded.toggle(juz) }
-            }
+        ForEach(1...30, id: \.self) { juz in
+            let first = (juz - 1) * 16
+            DivisionCard(data: data, title: DivisionNames.shared.juz(n: Int32(juz)),
+                         rows: Array(stride(from: first, to: first + 16, by: 2)), current: current,
+                         open: open, listen: listen, whole: .juz, expanded: expanded.contains(juz),
+                         nameAhzab: true) { withAnimation(cardSpring) { expanded.toggle(juz) } }
         }
     }
 }
@@ -120,12 +124,16 @@ struct AhzabView: View {
 
     var body: some View {
         ScrollViewReader { scroll in
-            List {
-                if let data {
-                    AhzabSections(data: data, current: current, expanded: $expanded, open: open,
-                                  listen: listen(player, open: open))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if let data {
+                        AhzabSections(data: data, current: current, expanded: $expanded, open: open,
+                                      listen: listen(player, open: open))
+                    }
                 }
+                .padding(.vertical, 12)
             }
+            .background(Color.groupedBackground)
             .onChange(of: player.playing?.ref) { _, ref in
                 // Following the recitation: "you are here" moves with it, opening the next ḥizb.
                 current = currentEighth(sdk, playing: ref)
@@ -143,16 +151,18 @@ struct AhzabView: View {
 }
 
 extension Set where Element == Int {
-    mutating func toggle(_ n: Int) {
-        withAnimation(.easeInOut(duration: 0.2)) { if contains(n) { remove(n) } else { insert(n) } }
-    }
+    mutating func toggle(_ n: Int) { if contains(n) { remove(n) } else { insert(n) } }
 }
 
+/// How cards open and close: a quick spring that settles without wobbling.
+let cardSpring = Animation.spring(response: 0.38, dampingFraction: 0.86)
+
 /// A ḥizb or a juzʾ: its name and sūrah over one row for each of [rows] (eighths, by number) — only
-/// the first until [expanded]; the heading opens and closes it ([onToggle]), and its play button
-/// recites it all ([whole]). The row the reader is in — the last one at or before [current] — is lit;
-/// with [nameAhzab], rows where a ḥizb begins say which. A row's menu (long press, or right-click)
-/// recites from it to the end of its eighth, quarter, ḥizb or juzʾ.
+/// the first until [expanded]; the heading opens and closes it ([onToggle]), the card growing with a
+/// spring as its rows slide in one after another, and its play button recites it all ([whole]). The
+/// row the reader is in — the last one at or before [current] — is lit; with [nameAhzab], rows where
+/// a ḥizb begins say which. A row's menu (long press, or right-click) recites from it to the end of
+/// its eighth, quarter, ḥizb or juzʾ.
 private struct DivisionCard: View {
     let data: DivisionsData
     let title: String
@@ -173,37 +183,16 @@ private struct DivisionCard: View {
         let here = current.map { (rows[0]...end).contains($0) } ?? false
         let lit = here ? rows.last { $0 <= current! } : nil
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                Button(action: onToggle) {
-                    HStack(spacing: 6) {
-                        Text(title).font(.headline).foregroundStyle(palette.accent)
-                        if here { Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold) }
-                        Spacer(minLength: 8)
-                        Text("سورة \(data.surahNames[start.surah] ?? "")").font(.caption).foregroundStyle(palette.muted).lineLimit(1)
-                    }
-                    .padding(.horizontal, 6).padding(.vertical, 4)
-                    .contentShape(Rectangle())
+            heading(start, here: here, palette)
+            row(data.all[rows[0]], lit: rows[0] == lit, palette)
+            if expanded {
+                ForEach(Array(rows.dropFirst().enumerated()), id: \.element) { i, n in
+                    row(data.all[n], lit: n == lit, palette)
+                        // In one after another from under the row above; out together, quickly.
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .offset(y: -10)).animation(cardSpring.delay(0.018 * Double(i))),
+                            removal: .opacity.animation(.easeOut(duration: 0.14))))
                 }
-                .buttonStyle(.borderless)
-                Button { listen(start, whole) } label: {
-                    Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(palette.accent)
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .help("استمع إلى \(title)")
-                .accessibilityLabel("استمع إلى \(title)")
-                Button(action: onToggle) {
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold)).foregroundStyle(palette.muted)
-                        .rotationEffect(.degrees(expanded ? 180 : 0))
-                        .frame(width: 28, height: 32).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .help(expanded ? "إخفاء الأثمان" : "إظهار الأثمان")
-            }
-            ForEach(expanded ? rows : [rows[0]], id: \.self) { n in
-                let d = data.all[n]
-                row(d, lit: n == lit, tag: nameAhzab && d.startsHizb ? DivisionNames.shared.hizb(n: d.hizb) : nil, palette)
             }
         }
         .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 6)
@@ -211,16 +200,51 @@ private struct DivisionCard: View {
                     in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14)
             .strokeBorder(here ? Color.mushafGold : palette.muted.opacity(0.25), lineWidth: here ? 1.5 : 0.5))
-        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .animation(.easeInOut(duration: 0.3), value: here)
+        .padding(.horizontal, 12)
+    }
+
+    private func heading(_ start: Division, here: Bool, _ palette: Palette) -> some View {
+        HStack(spacing: 4) {
+            Button(action: onToggle) {
+                HStack(spacing: 6) {
+                    Text(title).font(.headline).foregroundStyle(palette.accent)
+                    if here {
+                        Text("· أنت هنا").font(.caption).foregroundStyle(Color.mushafGold)
+                            .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    }
+                    Spacer(minLength: 8)
+                    Text("سورة \(data.surahNames[start.surah] ?? "")").font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+                }
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button { listen(start, whole) } label: {
+                Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(palette.accent)
+                    .frame(width: 32, height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(PressScale())
+            .help("استمع إلى \(title)")
+            .accessibilityLabel("استمع إلى \(title)")
+            Button(action: onToggle) {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold)).foregroundStyle(palette.muted)
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+                    .frame(width: 28, height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(PressScale())
+            .help(expanded ? "إخفاء الأثمان" : "إظهار الأثمان")
+        }
     }
 
     /// One eighth: its mark, the words it begins with — quarters stronger, the eighths between
-    /// quieter — and its page. [tag] names a ḥizb beginning there.
-    private func row(_ d: Division, lit: Bool, tag: String?, _ palette: Palette) -> some View {
+    /// quieter — and its page; with [nameAhzab], the ḥizb beginning there.
+    private func row(_ d: Division, lit: Bool, _ palette: Palette) -> some View {
         let words = data.openings.indices.contains(Int(d.number)) ? data.openings[Int(d.number)] : ""
         let place = "\(divisionPlace(d) ?? "") · صفحة \(numeral(Int(d.page)))"
+        let tag = nameAhzab && d.startsHizb ? DivisionNames.shared.hizb(n: d.hizb) : nil
         return Button { open(d.route) } label: {
             HStack(spacing: 8) {
                 QuarterMark(division: d, color: lit ? .mushafGold : palette.accent).frame(width: 22)
@@ -238,7 +262,7 @@ private struct DivisionCard: View {
             .background(lit ? Color.mushafGold.opacity(0.28) : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(PressScale(scale: 0.98))
         .help(place)
         .accessibilityLabel(place)
         .contextMenu {
@@ -250,6 +274,111 @@ private struct DivisionCard: View {
     }
 
     private static let listenTo: [(PlayScope, String)] = [(.eighth, "الثمن"), (.quarter, "الربع"), (.hizb, "الحزب"), (.juz, "الجزء")]
+}
+
+// MARK: - The index's grouped look, drawn by hand
+
+extension Color {
+    /// Behind the index's groups, as a grouped list has it.
+    static var groupedBackground: Color {
+        #if os(iOS)
+        Color(uiColor: .systemGroupedBackground)
+        #else
+        Color(nsColor: .windowBackgroundColor)
+        #endif
+    }
+
+    /// A group's panel.
+    static var groupedPanel: Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        Color(nsColor: .controlBackgroundColor)
+        #endif
+    }
+}
+
+/// Rows on a rounded panel, with an optional title above, as a grouped list section looks.
+struct IndexGroup<Content: View>: View {
+    var title: String? = nil
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title {
+                Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 32)
+            }
+            VStack(spacing: 0) { content }
+                .background(Color.groupedPanel, in: RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16)
+        }
+    }
+}
+
+/// A row's content, padded to a list row's height, with the chevron that says it opens a screen.
+struct IndexRow<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 14) {
+            content
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 46)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A row opening [route]: its icon and title.
+struct IndexLink: View {
+    let route: Route
+    let title: String
+    let icon: String
+
+    init(_ route: Route, _ title: String, _ icon: String) {
+        self.route = route
+        self.title = title
+        self.icon = icon
+    }
+
+    var body: some View {
+        NavigationLink(value: route) {
+            IndexRow {
+                Image(systemName: icon).foregroundStyle(Color.accentColor).frame(width: 24)
+                Text(title).foregroundStyle(.primary)
+            }
+        }
+        .buttonStyle(RowPress())
+    }
+}
+
+/// The hairline between a group's rows, from the text on.
+struct IndexDivider: View {
+    var inset: CGFloat = 54
+    var body: some View { Divider().padding(.leading, inset) }
+}
+
+/// A row that darkens a little under the finger (or pointer), as a list row does.
+struct RowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
+            .animation(.easeOut(duration: configuration.isPressed ? 0.05 : 0.25), value: configuration.isPressed)
+    }
+}
+
+/// A button that gives a little under the finger and springs back.
+struct PressScale: ButtonStyle {
+    var scale: CGFloat = 0.88
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
+    }
 }
 
 /// How the margin marks an eighth: a full disc where a ḥizb begins, a disc a quarter, half or three

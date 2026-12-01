@@ -133,3 +133,12 @@ fun rememberWarshFont(): FontFamily? {
         }.getOrNull()
     }
 }
+
+/**
+ * The app's motion, outside the page turn: a quick spring that settles without wobbling, for things
+ * that open, close and move; short fades for things that come and go.
+ */
+object Motion {
+    fun <T> spring() = androidx.compose.animation.core.spring<T>(dampingRatio = 0.86f, stiffness = 420f)
+    const val FADE = 180
+}

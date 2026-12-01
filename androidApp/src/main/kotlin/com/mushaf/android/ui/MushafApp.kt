@@ -1,5 +1,17 @@
 package com.mushaf.android.ui
 
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.only
@@ -110,10 +122,33 @@ fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? 
             }
         }
     }
-    val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    // Each screen keeps its own state — how far its list was scrolled, the index's tab — while it's
+    // in the stack, so coming back from the book finds the index just as it was left; going back
+    // past a screen forgets it.
+    val saved = rememberSaveableStateHolder()
+    val back: () -> Unit = { if (stack.size > 1) saved.removeState(stack.removeAt(stack.lastIndex).stateKey) }
     BackHandler(enabled = stack.size > 1) { back() }
 
-    when (val screen = stack.last()) {
+    // Opening a screen slides it in from the left, as an Arabic app moves on; going back slides it
+    // away again. The book fades in over the page it opens on.
+    var depth by remember { mutableIntStateOf(stack.size) }
+    val forward = stack.size >= depth
+    SideEffect { depth = stack.size }
+    AnimatedContent(
+        targetState = stack.last(),
+        transitionSpec = {
+            val book = targetState is Screen.Book || initialState is Screen.Book
+            when {
+                book -> fadeIn(tween(240)) togetherWith fadeOut(tween(160))
+                forward -> (slideInHorizontally(Motion.spring()) { -it / 5 } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(Motion.spring()) { it / 10 } + fadeOut(tween(160)))
+                else -> (slideInHorizontally(Motion.spring()) { it / 10 } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(Motion.spring()) { -it / 5 } + fadeOut(tween(160)))
+            }
+        },
+        contentKey = { it },
+        label = "screens",
+    ) { screen -> saved.SaveableStateProvider(screen.stateKey) { when (screen) {
         Screen.Home -> HomeScreen(sdk, recitation, open)
         is Screen.Book -> key(screen) {
             BookScreen(sdk, recitation, screen.page, screen.select, back, open, debugFlip.takeIf { screen == launch }, screen.glow)
@@ -125,8 +160,11 @@ fun MushafApp(sdk: MushafSdk, recitation: RecitationController, launch: Screen? 
         Screen.Settings -> SettingsScreen(sdk, recitation, back)
         Screen.Search -> SearchScreen(sdk, open, back)
         is Screen.Ahzab -> AhzabScreen(sdk, recitation, screen.hizb, open, back)
-    }
+    } } }
 }
+
+/** What a screen's kept state is filed under while it's in the stack. */
+private val Screen.stateKey: String get() = toString()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -202,13 +240,15 @@ fun HomeScreen(sdk: MushafSdk, recitation: RecitationController, open: (Screen) 
 
 private fun LazyListScope.surahItems(sdk: MushafSdk, surahs: List<Surah>, open: (Screen) -> Unit) {
     items(surahs, key = { it.number }) { s ->
-        ListItem(
-            headlineContent = { Text(s.nameArabic, fontSize = 20.sp) },
-            leadingContent = { Text(numeral(s.number), color = Palette.muted) },
-            // Opens the book at the page this sūrah begins on.
-            modifier = Modifier.clickable { open(Screen.Book(sdk.pageForSurah(s.number))) },
-        )
-        HorizontalDivider()
+        Column(Modifier.animateItem()) {
+            ListItem(
+                headlineContent = { Text(s.nameArabic, fontSize = 20.sp) },
+                leadingContent = { Text(numeral(s.number), color = Palette.muted) },
+                // Opens the book at the page this sūrah begins on.
+                modifier = Modifier.clickable { open(Screen.Book(sdk.pageForSurah(s.number))) },
+            )
+            HorizontalDivider()
+        }
     }
 }
 
@@ -324,6 +364,17 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .clickable { open(Screen.Book(now?.page ?: lastPage)) },
     ) {
+        // Starting or stopping a recitation turns the card to its other face; the āyah moving on
+        // within a recitation just updates it.
+        AnimatedContent(
+            targetState = now,
+            contentKey = { it != null },
+            transitionSpec = {
+                (fadeIn(tween(220, delayMillis = 60)) + slideInVertically(Motion.spring()) { it / 3 }) togetherWith
+                    fadeOut(tween(120)) using SizeTransform(clip = false)
+            },
+            label = "continue",
+        ) { now ->
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (now != null) {
                 ReciterAvatar(reciter, 40.dp)
@@ -350,6 +401,7 @@ private fun ContinueCard(sdk: MushafSdk, recitation: RecitationController, open:
                         color = Gold, style = MaterialTheme.typography.labelMedium)
                 }
             }
+        }
         }
     }
 }

@@ -51,10 +51,21 @@ object PageLayout {
         if (extra <= 0) return null
         val scale = h / GlyphBox.REF_HEIGHT.toFloat()        // pixels per glyph unit
         // The text column, inside the border (which runs down both sides).
-        val x0 = w * 38 / 1260
-        val x1 = w * 1222 / 1260
+        var x0 = w * 38 / 1260
+        var x1 = w * 1222 / 1260
         val paper = innerPaper(pixels, w, h, x0, x1)
         val blank = BooleanArray(w * h) { distance(pixels[it], paper) <= BLANK }
+        // On a few pages (497, 533) the frame sits a little further in, and its thin inner lines fall
+        // inside the column: a line from top to bottom closes every gap. Keep the column within them.
+        fun ruled(x: Int): Boolean {
+            var ink = 0
+            var rows = 0
+            for (y in h / 8 until h * 7 / 8 step 2) { rows++; if (!blank[y * w + x]) ink++ }
+            return ink > rows * 9 / 10
+        }
+        val reach = w / 60
+        (x0 until x0 + reach).lastOrNull(::ruled)?.let { x0 = it + 1 }
+        (x1 - reach until x1).firstOrNull(::ruled)?.let { x1 = it }
 
         class Seam(val top: Int, val belowUnits: Int, val rows: IntArray)
         val seams = lineBands(boxes).mapNotNull { (topUnits, bottomUnits) ->
