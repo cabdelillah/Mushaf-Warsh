@@ -44,13 +44,15 @@ compose.desktop {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Dmg)
             packageName = "MushafWarsh"
             packageVersion = "1.0.0"
-            description = "مصحف ورش"
+            // The installer's own names are in Latin letters: Windows' jpackage reads them in a Western
+            // code page and an .msi can't hold Arabic there. The app itself is «مصحف ورش» throughout.
+            description = "Mushaf Warsh"
             vendor = "Mushaf Warsh"
             appResourcesRootDir.set(layout.buildDirectory.dir("app-content"))
             // SQLite over JDBC, and the system's sound for recitation.
             modules("java.sql", "java.desktop", "java.prefs")
             windows {
-                menuGroup = "مصحف ورش"
+                menuGroup = "Mushaf Warsh"
                 shortcut = true
                 dirChooser = true
                 perUserInstall = true
