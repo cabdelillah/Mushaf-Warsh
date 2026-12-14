@@ -1,5 +1,8 @@
 package com.mushaf.android.ui
 
+import androidx.compose.runtime.toMutableStateList
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -94,12 +97,17 @@ class DivisionsData(val all: List<Division>, val openings: List<String>, val sur
 
 @Composable
 fun rememberDivisions(sdk: MushafSdk): DivisionsData? {
-    val data by produceState<DivisionsData?>(null, sdk) {
+    // Made once and kept: back in the index, the ajzāʾ and aḥzāb are there from the first frame, so the
+    // list can return to where it was — built afresh, it came back empty and fell to the top.
+    val data by produceState(divisionsMade, sdk) {
+        if (value != null) return@produceState
         val names = withContext(Dispatchers.Default) { sdk.surahs().associate { it.number to it.nameArabic } }
-        value = DivisionsData(sdk.divisions(), Openings.of(sdk), names)
+        value = DivisionsData(sdk.divisions(), Openings.of(sdk), names).also { divisionsMade = it }
     }
     return data
 }
+
+private var divisionsMade: DivisionsData? = null
 
 /** Opening the book at an eighth: its page, the āyah it begins in glowing for a moment. */
 fun Division.screen(): Screen = Screen.Book(page, glow = AyahRef(surah, ayah, page))
@@ -201,7 +209,8 @@ private fun SnapshotStateList<Int>.toggle(n: Int) { if (n in this) remove(n) els
  */
 @Composable
 fun rememberOpenCards(current: Int?, perCard: Int): SnapshotStateList<Int> {
-    val open = remember { mutableStateListOf<Int>() }
+    // Kept with the index while the book is open, so the cards opened are still open coming back.
+    val open = rememberSaveable(saver = listSaver({ it.toList() }, { it.toMutableStateList() })) { mutableStateListOf<Int>() }
     LaunchedEffect(current) { current?.let { it / perCard + 1 }?.let { if (it !in open) open.add(it) } }
     return open
 }
