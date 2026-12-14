@@ -87,8 +87,16 @@ struct ReaderView: View {
     }
 
     init() {
+        sdk = Self.core
+        _player = StateObject(wrappedValue: RecitationPlayer(sdk: Self.core))
+    }
+
+    /// The shared core, made once for the app's whole life. ReaderView itself is made again whenever
+    /// the app's scene redraws — on every change in the settings — and making the core reads all its
+    /// bundled files: done there, each tap in the settings lagged while they were read again.
+    private static let core: MushafSdk = {
         let reader = ResourceReader()
-        let sdk = MushafSdk(
+        return MushafSdk(
             driverFactory: DatabaseDriverFactory(),
             ayatText: reader.readText(name: "quran-warsh.txt"),
             surahsText: reader.readText(name: "quran-surahs.txt"),
@@ -98,9 +106,7 @@ struct ReaderView: View {
             muyassarText: reader.readText(name: "tafsir-muyassar.tsv"),
             divisionsText: reader.readText(name: "divisions.tsv")
         )
-        self.sdk = sdk
-        _player = StateObject(wrappedValue: RecitationPlayer(sdk: sdk))
-    }
+    }()
 
     /// Where the reader is in the ajzāʾ and aḥzāb — the āyah being recited ([playing]), or else the
     /// page last read — with its ḥizb and juzʾ opened of themselves.
@@ -339,6 +345,7 @@ struct BookView: View {
     @State private var selected: AyahRef?
     @State private var bookmarkVersion = 0    // bumped on toggle so the ribbon redraws
     @State private var showPlayer = false     // the recitation panel
+    @State private var showSearch = false     // iPhone: search, opened from the bar's menu
     @State private var chrome = true          // iPhone/iPad: bars shown (hidden while reading)
     @State private var following = false      // the reader is on the page being recited
     @State private var containerSize = CGSize(width: 800, height: 600)
@@ -509,26 +516,86 @@ struct BookView: View {
             playerPanel.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
         #endif
+        #if os(iOS)
+        .navigationDestination(isPresented: $showSearch) { SearchView(sdk: sdk) }
+        #endif
         .toolbar {
+            #if os(iOS)
+            if sizeClass == .compact { phoneToolbar } else { fullToolbar }
+            #else
+            fullToolbar
+            #endif
+        }
+    }
+
+    #if os(iOS)
+    /// A phone's bar has room for little: the page and where it is, recitation's play, and a menu
+    /// with the rest (iOS's own overflow menu can't hold the page arrows and the place, and left
+    /// them unresponsive). The pages turn with a swipe.
+    @ToolbarContentBuilder
+    private var phoneToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) { pageAndPlace }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if player.playing != nil {
+                Button { player.togglePause() } label: { Image(systemName: player.isPaused ? "play.fill" : "pause.fill") }
+                    .accessibilityLabel(player.isPaused ? "استمرار" : "إيقاف مؤقت")
+            } else {
+                Button { listenToPage() } label: { Image(systemName: "play.fill") }
+                    .accessibilityLabel("استمع من أول الصفحة")
+            }
+            Menu {
+                if player.playing != nil {
+                    Section {
+                        Button { player.next() } label: { Label("الآية التالية", systemImage: "forward.end") }
+                        Button { player.previous() } label: { Label("الآية السابقة", systemImage: "backward.end") }
+                        Button(role: .destructive) { player.stop() } label: { Label("إيقاف التلاوة", systemImage: "stop") }
+                    }
+                }
+                Button { showPlayer = true } label: {
+                    Label("إعدادات التلاوة", systemImage: player.isRepeating ? "repeat" : "slider.horizontal.3")
+                }
+                Button { togglePageBookmark() } label: {
+                    Label(pageMarked ? "إزالة علامة الصفحة" : "علامة على هذه الصفحة", systemImage: pageMarked ? "bookmark.fill" : "bookmark")
+                }
+                Button { showSearch = true } label: { Label("البحث في القرآن", systemImage: "magnifyingglass") }
+                Button { appearance = isDark ? .light : .dark } label: {
+                    Label(isDark ? "الوضع الفاتح" : "الوضع الداكن", systemImage: isDark ? "sun.max" : "moon")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("المزيد")
+        }
+    }
+    #endif
+
+    /// The page, and where it is in the aḥzāb: tap for the aḥzāb, open at this one.
+    private var pageAndPlace: some View {
+        VStack(spacing: 0) {
+            Text(pageLabel).font(.caption).monospacedDigit()
+            if let place {
+                NavigationLink(value: Route.ahzab(Int(place.hizb))) {
+                    Text("\(DivisionNames.shared.juz(n: place.juz)) · \(divisionPlace(place) ?? "")")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("الأحزاب")
+            }
+        }
+        .environment(\.layoutDirection, .rightToLeft)
+    }
+
+    /// The full bar, where there's room (iPad, Mac): recitation, the page arrows either side of the
+    /// page, bookmark, search, light/dark.
+    @ToolbarContentBuilder
+    private var fullToolbar: some ToolbarContent {
             ToolbarItemGroup { recitationControls }
             ToolbarItemGroup {
                 // Next page lies to the left: keep ‹ on the left and › on the right.
                 HStack {
                     Button { turn(1) } label: { Image(systemName: "chevron.left") }.disabled(!canGoNext)
                         .help("الصفحة التالية")
-                    // The page, and where it is in the aḥzāb: tap for the aḥzāb, open at this one.
-                    VStack(spacing: 0) {
-                        Text(pageLabel).font(.caption).monospacedDigit()
-                        if let place {
-                            NavigationLink(value: Route.ahzab(Int(place.hizb))) {
-                                Text("\(DivisionNames.shared.juz(n: place.juz)) · \(divisionPlace(place) ?? "")")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("الأحزاب")
-                        }
-                    }
-                    .environment(\.layoutDirection, .rightToLeft)
+                    pageAndPlace
                     Button { turn(-1) } label: { Image(systemName: "chevron.right") }.disabled(!canGoPrev)
                         .help("الصفحة السابقة")
                 }
@@ -544,7 +611,6 @@ struct BookView: View {
                 }
                 .help(isDark ? "الوضع الفاتح" : "الوضع الداكن")
             }
-        }
     }
 
     /// Whether the book is dark now, from the setting itself: on the Mac a toolbar's colour scheme
@@ -652,15 +718,20 @@ struct BookView: View {
     @ViewBuilder
     private var recitationControls: some View {
         if player.playing != nil {
-            Button { player.previous() } label: { Image(systemName: "backward.end.fill") }
-                .help("الآية السابقة")
-            Button { player.togglePause() } label: {
-                Image(systemName: player.isPaused ? "play.fill" : "pause.fill")
+            // Playback controls keep their left-to-right order in an Arabic app too (as Apple's own
+            // do): ⏮ ⏸ ⏭, the next āyah on the right.
+            HStack {
+                Button { player.previous() } label: { Image(systemName: "backward.end.fill") }
+                    .help("الآية السابقة")
+                Button { player.togglePause() } label: {
+                    Image(systemName: player.isPaused ? "play.fill" : "pause.fill")
+                }
+                Button { player.next() } label: { Image(systemName: "forward.end.fill") }
+                    .help("الآية التالية")
+                Button { player.stop() } label: { Image(systemName: "stop.fill") }
+                    .help("إيقاف التلاوة")
             }
-            Button { player.next() } label: { Image(systemName: "forward.end.fill") }
-                .help("الآية التالية")
-            Button { player.stop() } label: { Image(systemName: "stop.fill") }
-                .help("إيقاف التلاوة")
+            .environment(\.layoutDirection, .leftToRight)
         } else {
             Button { listenToPage() } label: { Image(systemName: "play.fill") }
                 .help("استمع من أول الصفحة")
@@ -1318,12 +1389,15 @@ struct MushafPage: View {
         }
         #if os(iOS)
         // As on Android: a tap shows or hides the controls, a long press selects the āyah under the
-        // finger. Both sit alongside the book's drag, so a swipe still turns the page.
+        // finger — once the press is long enough, while the finger is still down (it used to wait
+        // for the finger to lift), and sliding on picks the āyah it reaches. The finger's position is
+        // read only after the long press: a drag watching from the first touch would claim it before
+        // the book's own drag, and swipes would no longer turn the page.
         .onTapGesture { onTap?() }
         .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.35)
+            LongPressGesture(minimumDuration: 0.35, maximumDistance: 12)
                 .sequenced(before: DragGesture(minimumDistance: 0))
-                .onEnded { value in
+                .onChanged { value in
                     guard case .second(true, let drag?) = value else { return }
                     select(at: drag.location, in: pageBoxes)
                 }

@@ -28,6 +28,11 @@ targets:
       path: iOS-Info.plist
       properties:
         UIBackgroundModes: [audio]   # keep reciting with the screen locked
+        # An Arabic app: iOS then lays it all out right to left itself — navigation, toolbars, pickers,
+        # menus, swipe-back — so what's tapped is what's drawn, whatever the phone's language.
+        CFBundleDevelopmentRegion: ar
+        CFBundleLocalizations: [ar]
+        CFBundleDisplayName: مصحف ورش   # the name under the icon
     sources:
       - Shared
       - Resources
@@ -40,6 +45,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mushaf.ios
+        DEVELOPMENT_LANGUAGE: ar   # see CFBundleDevelopmentRegion above
         PRODUCT_NAME: Mushaf
         GENERATE_INFOPLIST_FILE: "YES"
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: "YES"
