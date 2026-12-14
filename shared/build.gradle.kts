@@ -13,6 +13,15 @@ kotlin {
         }
     }
 
+    // The desktop app (Windows, and macOS/Linux for testing): a plain JVM target.
+    jvm("desktop") {
+        compilations.all {
+            kotlinOptions {
+                jvmTarget = "17"
+            }
+        }
+    }
+
     val xcfName = "Shared"
     listOf(
         iosX64(),
@@ -39,6 +48,10 @@ kotlin {
         androidMain.dependencies {
             implementation(libs.kotlinx.coroutines.android)
             implementation(libs.sqldelight.android.driver)
+        }
+        val desktopMain by getting
+        desktopMain.dependencies {
+            implementation(libs.sqldelight.sqlite.driver)
         }
         nativeMain.dependencies {
             implementation(libs.sqldelight.native.driver)

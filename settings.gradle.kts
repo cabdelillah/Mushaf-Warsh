@@ -28,3 +28,4 @@ dependencyResolutionManagement {
 rootProject.name = "Mushaf"
 include(":shared")
 include(":androidApp")
+include(":desktopApp")

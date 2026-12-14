@@ -1,0 +1,70 @@
+# The Windows app: built on a Windows machine, installed there, opened and photographed, so every build
+# is seen working on real Windows. The installers and the screenshot are this run's artifacts.
+#
+# The app's content (Qur'an data, Warsh font, pages, photos) is never in git. It's the asset
+# app-content.zip.enc of this repository's release "desktop-content": tools/pack-desktop-content.sh's
+# zip, encrypted (openssl AES-256, PBKDF2) with the key in the secret CONTENT_KEY — the repository is
+# public, and only this build can open it.
+name: Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-desktop]
+    paths: [desktopApp/**, shared/**, gradle/**, .github/workflows/windows.yml]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: The app's content
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTENT_KEY: ${{ secrets.CONTENT_KEY }}
+        run: |
+          gh release download desktop-content --pattern app-content.zip.enc --dir "$RUNNER_TEMP"
+          openssl enc -d -aes-256-cbc -pbkdf2 -in "$RUNNER_TEMP/app-content.zip.enc" \
+            -out "$RUNNER_TEMP/app-content.zip" -pass env:CONTENT_KEY
+          mkdir -p desktopApp/build/app-content/common
+          unzip -q "$RUNNER_TEMP/app-content.zip" -d desktopApp/build/app-content/common
+          ls desktopApp/build/app-content/common | head
+
+      - name: Build the installers
+        shell: bash
+        run: ./gradlew :desktopApp:packageMsi :desktopApp:packageExe --no-daemon
+
+      - name: Install, open and photograph it
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem desktopApp/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
+          Start-Process msiexec.exe -ArgumentList "/i `"$($msi.FullName)`" /qn /l*v install.log" -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\MushafWarsh\MushafWarsh.exe","$env:ProgramFiles\MushafWarsh\MushafWarsh.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { Get-Content install.log -Tail 40; throw "the app wasn't installed" }
+          Write-Host "Installed: $($exe.FullName)"
+          $app = Start-Process $exe.FullName -ArgumentList "--page=50" -PassThru
+          Start-Sleep -Seconds 25
+          if ($app.HasExited) { throw "the app closed by itself (exit code $($app.ExitCode))" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $shot.Save("$PWD/windows-screenshot.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          Stop-Process -Id $app.Id
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MushafWarsh-Windows
+          path: |
+            desktopApp/build/compose/binaries/main/msi/*.msi
+            desktopApp/build/compose/binaries/main/exe/*.exe
+            windows-screenshot.png
+          retention-days: 30
