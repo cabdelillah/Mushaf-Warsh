@@ -35,7 +35,7 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -in "$RUNNER_TEMP/app-content.zip.enc" \
             -out "$RUNNER_TEMP/app-content.zip" -pass env:CONTENT_KEY
           mkdir -p desktopApp/build/app-content/common
-          unzip -q "$RUNNER_TEMP/app-content.zip" -d desktopApp/build/app-content/common
+          7z x -y -bd "$RUNNER_TEMP/app-content.zip" -o"desktopApp/build/app-content/common" > /dev/null   # Git Bash has no unzip
           ls desktopApp/build/app-content/common | head
 
       - name: Build the installers
