@@ -42,6 +42,13 @@ jobs:
         shell: bash
         run: ./gradlew :desktopApp:packageMsi :desktopApp:packageExe --no-daemon
 
+      - name: Why packaging failed
+        if: failure()
+        shell: bash
+        run: |
+          for f in desktopApp/build/compose/logs/*/*.txt; do echo "== $f"; tail -60 "$f"; done
+          where candle.exe light.exe || echo "WiX is not installed"
+
       - name: Install, open and photograph it
         shell: pwsh
         run: |
