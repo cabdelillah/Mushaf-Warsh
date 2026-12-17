@@ -44,6 +44,8 @@ import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -563,6 +565,17 @@ fun BookScreen(
                     ) {
                         MiniPlayer(sdk, recitation, paused, onOpen = { playerSettings = true })
                     }
+                    // While reading (the bars hidden), the player shrinks to a small pill: the reciter
+                    // and pause, out of the page's way. A tap on it brings the bars and the player back.
+                    AnimatedVisibility(
+                        !chrome && playing != null, Modifier.align(Alignment.BottomCenter),
+                        enter = scaleIn(Motion.spring(), initialScale = 0.6f, transformOrigin = TransformOrigin(0.5f, 1f)) +
+                            fadeIn(tween(160)),
+                        exit = scaleOut(tween(180), targetScale = 0.6f, transformOrigin = TransformOrigin(0.5f, 1f)) +
+                            fadeOut(tween(160)),
+                    ) {
+                        MiniPill(recitation, paused, onExpand = { chrome = true })
+                    }
                     error?.let { message ->
                         Surface(
                             shape = MaterialTheme.shapes.large,
@@ -640,6 +653,29 @@ internal fun SquareButton(
             .semantics { contentDescription = label; role = Role.Button },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp)) }
+}
+
+/** The player made small while reading: the reciter and pause, in a green pill; tap it to show the bars. */
+@Composable
+private fun MiniPill(recitation: RecitationController, paused: Boolean, onExpand: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = Green,
+        shadowElevation = 6.dp,
+        modifier = Modifier.padding(bottom = 18.dp).navigationBarsPadding()
+            .clip(RoundedCornerShape(50)).clickable(onClick = onExpand),
+    ) {
+        Row(Modifier.padding(start = 5.dp, end = 6.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            ReciterAvatar(recitation.shownReciter(), 32.dp)
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = recitation::togglePause, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    if (paused) "استمرار" else "إيقاف مؤقت", tint = Gold,
+                )
+            }
+        }
+    }
 }
 
 /** Playback controls along the bottom while reciting; tap it for the recitation settings. */

@@ -485,7 +485,21 @@ struct BookView: View {
                 selected = AyahRef(surah: now.ref.surah, ayah: now.ref.ayah, page: Int32(now.page))
             }
         }
-        .overlay(alignment: .bottom) { recitationError }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                recitationError
+                #if os(iOS)
+                if sizeClass == .compact {
+                    MiniPlayer(sdk: sdk, compact: !chrome,
+                               onSettings: { showPlayer = true },
+                               onExpand: { withAnimation(.easeInOut(duration: 0.25)) { chrome = true } })
+                }
+                #endif
+            }
+            #if os(iOS)
+            .padding(.bottom, sizeClass == .compact ? max(screenBottom, 12) : 0)
+            #endif
+        }
         #if os(macOS)
         .onAppear { installTrackpadSwipe() }
         .onDisappear { removeTrackpadSwipe() }
@@ -536,21 +550,12 @@ struct BookView: View {
     private var phoneToolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) { pageAndPlace }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if player.playing != nil {
-                Button { player.togglePause() } label: { Image(systemName: player.isPaused ? "play.fill" : "pause.fill") }
-                    .accessibilityLabel(player.isPaused ? "استمرار" : "إيقاف مؤقت")
-            } else {
+            // Starts reciting the page; once it plays, the player at the bottom has its controls.
+            if player.playing == nil {
                 Button { listenToPage() } label: { Image(systemName: "play.fill") }
                     .accessibilityLabel("استمع من أول الصفحة")
             }
             Menu {
-                if player.playing != nil {
-                    Section {
-                        Button { player.next() } label: { Label("الآية التالية", systemImage: "forward.end") }
-                        Button { player.previous() } label: { Label("الآية السابقة", systemImage: "backward.end") }
-                        Button(role: .destructive) { player.stop() } label: { Label("إيقاف التلاوة", systemImage: "stop") }
-                    }
-                }
                 Button { showPlayer = true } label: {
                     Label("إعدادات التلاوة", systemImage: player.isRepeating ? "repeat" : "slider.horizontal.3")
                 }
@@ -639,27 +644,56 @@ struct BookView: View {
         let note = d.startsHizb && d.hizb % 2 == 1 ? "بداية \(names.juz(n: d.juz)) · \(names.hizb(n: d.hizb))"
             : d.startsHizb ? "بداية \(names.hizb(n: d.hizb))"
             : names.place(d: d)
-        withAnimation(.easeInOut(duration: 0.25)) { crossing = note }
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.72)) { crossing = note }
         Task {
             try? await Task.sleep(for: .seconds(2.6))
-            if crossing == note { withAnimation(.easeInOut(duration: 0.4)) { crossing = nil } }
+            if crossing == note { withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) { crossing = nil } }
         }
+    }
+
+    /// How much of the screen's bottom the home indicator takes (the book is drawn under it).
+    private var screenBottom: CGFloat {
+        #if os(iOS)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.keyWindow?.safeAreaInsets.bottom ?? 0
+        #else
+        return 0
+        #endif
+    }
+
+    /// Where the ḥizb note starts from and goes back to: inside the Dynamic Island's outline (it
+    /// runs from about 11 to 48 points down), or the screen's top elsewhere.
+    private var islandTop: CGFloat { screenTop > 50 ? 16 : 0 }
+
+    /// How far down the screen's top is taken by the Dynamic Island, camera or status bar (the book
+    /// is drawn under them).
+    private var screenTop: CGFloat {
+        #if os(iOS)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.keyWindow?.safeAreaInsets.top ?? 0
+        #else
+        return 0
+        #endif
     }
 
     @ViewBuilder
     private var crossingNote: some View {
         if let crossing {
+            // Under the bar while it shows; otherwise on the page's top edge — half in the margin
+            // above where there is one, over the border's ornament, clear of the sūrah's frame and
+            // the text — and always a little below the Dynamic Island or the camera.
+            let top = chrome ? screenTop + 64
+                             : max((containerSize.height - pageSize(containerSize).height) / 2 - 18, screenTop + 8)
             Text(crossing)
                 .font(.headline)
                 .foregroundStyle(Color.mushafGold)
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(Color.mushafGreen.opacity(0.94), in: Capsule())
                 .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
-                // Under the bar while it shows; otherwise on the page's top edge — half in the
-                // margin above where there is one, over the border's ornament, clear of the sūrah's
-                // frame and the text.
-                .padding(.top, chrome ? 64 : max((containerSize.height - pageSize(containerSize).height) / 2 - 18, 6))
-                .transition(.opacity)
+                // It comes out of the Dynamic Island (the top of the screen elsewhere) and goes back in.
+                .transition(.modifier(active: FromIsland(shown: 0, rise: top - islandTop),
+                                      identity: FromIsland(shown: 1, rise: top - islandTop)))
+                .padding(.top, top)
                 .allowsHitTesting(false)
         }
     }
@@ -1376,6 +1410,12 @@ struct MushafPage: View {
             }
         }
         .frame(width: size.width, height: size.height)
+        #if os(iOS)
+        // A long press selects the āyah under the finger as soon as the press is long enough, and
+        // sliding on picks the āyah it reaches. UIKit's long press says where the finger is, held
+        // still or not (SwiftUI's doesn't: a still finger selected nothing on a real iPhone).
+        .background(LongPressProbe(minimumDuration: 0.35) { point in select(at: point, in: pageBoxes) })
+        #endif
         .animation(.easeOut(duration: 0.18), value: ready)
         .task(id: page) {
             waited = false
@@ -1388,20 +1428,8 @@ struct MushafPage: View {
             images.layOut(page, aspect: size.width / size.height, boxes: pageBoxes)
         }
         #if os(iOS)
-        // As on Android: a tap shows or hides the controls, a long press selects the āyah under the
-        // finger — once the press is long enough, while the finger is still down (it used to wait
-        // for the finger to lift), and sliding on picks the āyah it reaches. The finger's position is
-        // read only after the long press: a drag watching from the first touch would claim it before
-        // the book's own drag, and swipes would no longer turn the page.
+        // As on Android: a tap shows or hides the controls; a long press (above) selects an āyah.
         .onTapGesture { onTap?() }
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.35, maximumDistance: 12)
-                .sequenced(before: DragGesture(minimumDistance: 0))
-                .onChanged { value in
-                    guard case .second(true, let drag?) = value else { return }
-                    select(at: drag.location, in: pageBoxes)
-                }
-        )
         .sensoryFeedback(.impact, trigger: selected)
         #else
         .highPriorityGesture(
@@ -1591,3 +1619,193 @@ struct MatnView: View {
         .navigationTitle(sdk.mutun().first { $0.category == category }?.title ?? "المتن")
     }
 }
+
+#if os(iOS)
+/**
+ A long press, as UIKit sees it: [onPress] gets the finger's place in this view when the press has
+ lasted [minimumDuration], and again as it slides. The recognizer sits on the window and only watches
+ (alongside SwiftUI's own gestures), so taps and swipes go on working; once it fires, the touch is
+ the long press's alone — no tap after it, no page turned by the slide.
+ */
+struct LongPressProbe: UIViewRepresentable {
+    var minimumDuration: TimeInterval
+    var onPress: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        probe.coordinator = context.coordinator
+        context.coordinator.probe = probe
+        return probe
+    }
+
+    func updateUIView(_ probe: Probe, context: Context) {
+        context.coordinator.onPress = onPress
+        context.coordinator.recognizer.minimumPressDuration = minimumDuration
+    }
+
+    static func dismantleUIView(_ probe: Probe, coordinator: Coordinator) {
+        coordinator.recognizer.view?.removeGestureRecognizer(coordinator.recognizer)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onPress: (CGPoint) -> Void = { _ in }
+        weak var probe: UIView?
+        lazy var recognizer: UILongPressGestureRecognizer = {
+            let r = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
+            r.allowableMovement = 12
+            r.delegate = self
+            return r
+        }()
+
+        @objc func pressed(_ r: UILongPressGestureRecognizer) {
+            guard let probe, r.state == .began || r.state == .changed else { return }
+            let p = r.location(in: probe)
+            if probe.bounds.contains(p) { onPress(p) }
+        }
+
+        /// Each page has its own; only the one under the finger takes the press.
+        func gestureRecognizerShouldBegin(_ r: UIGestureRecognizer) -> Bool {
+            guard let probe, probe.window != nil, !probe.isHidden else { return false }
+            return probe.bounds.contains(r.location(in: probe))
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+
+    final class Probe: UIView {
+        weak var coordinator: Coordinator?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let r = coordinator?.recognizer else { return }
+            r.view?.removeGestureRecognizer(r)
+            window?.addGestureRecognizer(r)
+        }
+    }
+}
+#endif
+
+/**
+ The ḥizb note coming out of the Dynamic Island: at [shown] 0 it is a small black pill up at the island
+ ([rise] above its place), at 1 the green note in its place — growing from the top as it drops, its
+ black giving way to green, its words coming last. A spring between the two makes it fluid.
+ */
+struct FromIsland: ViewModifier, Animatable {
+    var shown: CGFloat
+    var rise: CGFloat
+    var animatableData: CGFloat {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let p = max(0, min(shown, 1.1))          // a spring may overshoot a little: let it, gently
+        content
+            .opacity(Double(min(1, p * 1.6)))     // the words come in as it opens
+            .overlay(Capsule().fill(.black).opacity(Double(max(0, 1 - p * 1.8))))
+            // At 0 it is smaller than the island and inside it, so it is out of sight there.
+            .scaleEffect(x: 0.3 + 0.7 * p, y: 0.5 + 0.5 * p, anchor: .top)
+            .blur(radius: (1 - min(p, 1)) * 2)
+            .offset(y: -rise * (1 - p))
+            .opacity(Double(min(1, p * 8)))       // the last sliver goes with it, not lingering
+
+    }
+}
+
+#if os(iOS)
+/**
+ On a phone, while a recitation plays: the player at the bottom, in reach of the thumb — the reciter,
+ the sūrah and āyah, ⏮ ⏸ ⏭ and stop, and its settings. While reading (the bars hidden) it is a small
+ pill — the reciter and pause — out of the page's way; a tap on it brings the bars and the player back.
+ */
+struct MiniPlayer: View {
+    let sdk: MushafSdk
+    let compact: Bool
+    let onSettings: () -> Void
+    let onExpand: () -> Void
+    @EnvironmentObject private var player: RecitationPlayer
+    @Namespace private var shape
+
+    var body: some View {
+        ZStack {
+            if let now = player.playing {
+                if compact { pill } else { full(now) }
+            }
+        }
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: compact)
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: player.playing == nil)
+    }
+
+    private var pill: some View {
+        HStack(spacing: 8) {
+            if let r = player.reciter { ReciterAvatar(reciter: r, size: 30) }
+            Button { player.togglePause() } label: {
+                Image(systemName: player.isPaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(PressScale())
+            .accessibilityLabel(player.isPaused ? "استمرار" : "إيقاف مؤقت")
+        }
+        .foregroundStyle(Color.mushafGold)
+        .padding(5).padding(.trailing, 4)
+        .background { Capsule().fill(Color.mushafGreen).matchedGeometryEffect(id: "player", in: shape) }
+        .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
+        .contentShape(Capsule())
+        .onTapGesture(perform: onExpand)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func full(_ now: RecitationPlayer.Playing) -> some View {
+        let surah = sdk.surahs().first { $0.number == now.ref.surah }?.nameArabic ?? ""
+        return HStack(spacing: 10) {
+            if let r = player.reciter { ReciterAvatar(reciter: r, size: 40) }
+            VStack(alignment: .leading, spacing: 2) {
+                // The āyah's number first in mind: the sūrah's name gives way before it does.
+                Text("\(surah) · الآية \(numeral(Int(now.ref.ayah)))")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .lineLimit(1).minimumScaleFactor(0.75).truncationMode(.head)
+                    .contentTransition(.numericText())
+                Text(player.reciter?.nameArabic ?? "")
+                    .font(.caption2).foregroundStyle(Color.mushafGold).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            // Playback keeps its left-to-right order in an Arabic app too, as Apple's own does.
+            HStack(spacing: 0) {
+                control("backward.end.fill", "الآية السابقة") { player.previous() }
+                control(player.isPaused ? "play.fill" : "pause.fill", player.isPaused ? "استمرار" : "إيقاف مؤقت", big: true) {
+                    player.togglePause()
+                }
+                control("forward.end.fill", "الآية التالية") { player.next() }
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            control("stop.fill", "إيقاف التلاوة") { player.stop() }
+            control(player.isRepeating ? "repeat" : "slider.horizontal.3", "إعدادات التلاوة", action: onSettings)
+        }
+        .padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.mushafGreen)
+                .matchedGeometryEffect(id: "player", in: shape)
+        }
+        .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+        .padding(.horizontal, 12)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func control(_ symbol: String, _ label: String, big: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: big ? 22 : 16, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(big ? Color.mushafGold : .white)
+                .frame(width: big ? 44 : 36, height: 44)
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel(label)
+    }
+}
+#endif
