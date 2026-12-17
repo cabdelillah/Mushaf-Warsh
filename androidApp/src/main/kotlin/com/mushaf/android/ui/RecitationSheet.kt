@@ -60,9 +60,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.semantics.selected
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -105,8 +106,6 @@ import kotlin.math.max
 /** The labels of [RecitationController.scopes], in order. */
 private val ScopeLabels = listOf("المصحف", "السورة", "الصفحة", "الجزء", "الحزب", "الربع", "الثمن")
 private val ScopeEnds = ScopeLabels.map { "حتى نهاية $it" }
-/** How far, in two rows: the muṣḥaf, sūrah and page; then its parts, juzʾ to eighth. */
-private val ScopeRows = listOf(0..2, 3..6)
 
 private const val MAX_REPEAT = 50
 
@@ -152,39 +151,33 @@ fun RecitationSheet(
                 playing?.let { NowPlaying(sdk, recitation, it, paused, repeatEach, rounds) }
             }
 
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(recitation.reciters, key = { it.id }) { r ->
-                    ReciterCard(r, r.id == reciterId) { recitation.setReciter(r.id) }
-                }
-            }
-
-            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (row in ScopeRows) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(40.dp)) {
-                    for (i in row) SegmentedButton(
-                        selected = i == scopeIndex,
-                        onClick = { recitation.setScope(i) },
-                        shape = SegmentedButtonDefaults.itemShape(i - row.first, row.count()),
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = Palette.tint, activeContentColor = Palette.accent, activeBorderColor = Palette.accent.copy(alpha = 0.5f),
-                        ),
-                        icon = {},
-                    ) { Text(ScopeLabels[i], style = MaterialTheme.typography.labelLarge) }
-                }
-            }
-
-            Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Counter(
-                    "تكرار كل آية", repeatEach, onChange = recitation::setRepeatEach,
-                    modifier = Modifier.weight(1f),
-                )
-                Counter(
-                    "تكرار المقطع", rounds, endless = rounds == 0, onChange = recitation::setRounds,
-                    modifier = Modifier.weight(1f),
+            // Three sections, each under a small heading: who, how far, how many times.
+            Section("القارئ") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    EndlessToggle(rounds == 0) { recitation.setRounds(if (rounds == 0) 1 else 0) }
+                    items(recitation.reciters, key = { it.id }) { r ->
+                        ReciterCard(r, r.id == reciterId) { recitation.setReciter(r.id) }
+                    }
+                }
+            }
+
+            Section("حتى نهاية") {
+                ScopeBar(scopeIndex, recitation::setScope, Modifier.padding(horizontal = 20.dp))
+            }
+
+            Section("التكرار") {
+                Column(
+                    Modifier.padding(horizontal = 20.dp).fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp)).background(Palette.tint.copy(alpha = 0.6f)),
+                ) {
+                    Counter("كل آية", repeatEach, onChange = recitation::setRepeatEach)
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Palette.muted.copy(alpha = 0.18f))
+                    Counter("المقطع كاملًا", rounds, endless = rounds == 0, onChange = recitation::setRounds) {
+                        EndlessToggle(rounds == 0) { recitation.setRounds(if (rounds == 0) 1 else 0) }
+                    }
                 }
             }
 
@@ -205,6 +198,52 @@ fun RecitationSheet(
 }
 
 /** "Each āyah 3 times, the passage twice, to the end of the sūrah." */
+/** A small heading over a part of the sheet. */
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Palette.muted,
+            modifier = Modifier.padding(horizontal = 22.dp),
+        )
+        content()
+    }
+}
+
+/**
+ * How far a recitation runs, in one even bar: all seven choices the same width, and the chosen one
+ * on a green capsule that slides to it.
+ */
+@Composable
+private fun ScopeBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    BoxWithConstraints(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Palette.tint.copy(alpha = 0.6f)).padding(3.dp),
+    ) {
+        val slot = maxWidth / ScopeLabels.size
+        val at by animateDpAsState(slot * selected, spring(dampingRatio = 0.8f, stiffness = 500f), label = "scope")
+        // `offset` follows the layout's direction: in Arabic the first choice is on the right.
+        Box(Modifier.offset(x = at).width(slot).height(38.dp).clip(RoundedCornerShape(50)).background(Green))
+        Row(Modifier.fillMaxWidth()) {
+            ScopeLabels.forEachIndexed { i, label ->
+                val on = i == selected
+                Box(
+                    Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(50))
+                        .clickable { onSelect(i) }
+                        .semantics { this.selected = on },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label, maxLines = 1, softWrap = false,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        color = if (on) Gold else Palette.ink,
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun summary(repeatEach: Int, rounds: Int, scope: Int): String {
     val each = if (repeatEach == 1) "كل آية مرة واحدة" else "كل آية ${timesLabel(repeatEach)}"
     val passage = when (rounds) {
@@ -323,6 +362,7 @@ internal fun ReciterCard(reciter: Reciter, selected: Boolean, onClick: () -> Uni
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) Palette.ink else Palette.muted,
             textAlign = TextAlign.Center,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             lineHeight = 14.sp,
@@ -388,18 +428,18 @@ private fun Counter(
     extra: @Composable () -> Unit = {},
 ) {
     val range = 1..MAX_REPEAT
-    Column(
-        modifier.clip(RoundedCornerShape(18.dp)).background(Palette.tint.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 8.dp),
+    Row(
+        modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = Palette.accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            extra()
-        }
+        Text(title, style = MaterialTheme.typography.bodyMedium, color = Palette.ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        extra()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Step(Icons.Filled.Remove, "أقل", enabled = !endless && value > range.first) {
                 onChange((value - 1).coerceIn(range))
             }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(40.dp), contentAlignment = Alignment.Center) {
                 AnimatedContent(
                     targetState = if (endless) -1 else value,
                     transitionSpec = {
@@ -409,7 +449,7 @@ private fun Counter(
                     },
                     label = "count",
                 ) { n ->
-                    Text(if (n < 0) "∞" else numeral(n), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Palette.accent)
+                    Text(if (n < 0) "∞" else numeral(n), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Palette.accent)
                 }
             }
             Step(Icons.Filled.Add, "أكثر", enabled = endless || value < range.last) {
@@ -463,10 +503,10 @@ private fun Step(icon: androidx.compose.ui.graphics.vector.ImageVector, label: S
 /** ∞: repeat the passage without stopping. */
 @Composable
 private fun EndlessToggle(on: Boolean, onToggle: () -> Unit) {
-    val background by animateColorAsState(if (on) Green else Color.Transparent, label = "endless")
+    val background by animateColorAsState(if (on) Green else Palette.raised, label = "endless")
     Box(
         Modifier
-            .size(26.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(background)
             .clickable(onClick = onToggle)

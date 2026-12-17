@@ -16,8 +16,6 @@ struct RecitationSheet: View {
     private var palette: Palette { .of(scheme) }
     /// The labels of `RecitationPlayer.scopes`, in order.
     private static let scopeLabels = ["المصحف", "السورة", "الصفحة", "الجزء", "الحزب", "الربع", "الثمن"]
-    /// How far, in two rows: the muṣḥaf, sūrah and page; then its parts, juzʾ to eighth.
-    private static let scopeRows = [0..<3, 3..<7]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -29,39 +27,41 @@ struct RecitationSheet: View {
 
             if let now = player.playing { nowPlaying(now).padding(.horizontal, 16) }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(player.reciters, id: \.id) { r in
-                        ReciterCard(reciter: r, selected: r.id == player.reciterId, palette: palette) {
-                            player.setReciter(r.id)
+            // Three sections, each under a small heading: who, how far, how many times.
+            section("القارئ") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 6) {
+                        ForEach(player.reciters, id: \.id) { r in
+                            ReciterCard(reciter: r, selected: r.id == player.reciterId, palette: palette) {
+                                player.setReciter(r.id)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+
+            section("حتى نهاية") {
+                ScopeBar(labels: Self.scopeLabels, selected: player.scopeIndex, palette: palette,
+                         onSelect: player.setScope)
+                    .padding(.horizontal, 20)
+            }
+
+            section("التكرار") {
+                VStack(spacing: 0) {
+                    Counter(title: "كل آية", value: player.repeatEach, palette: palette,
+                            onChange: player.setRepeatEach)
+                    Divider().padding(.horizontal, 14)
+                    Counter(title: "المقطع كاملًا", value: player.rounds, endless: player.rounds == 0, palette: palette,
+                            onChange: player.setRounds) {
+                        EndlessToggle(on: player.rounds == 0, palette: palette) {
+                            player.setRounds(player.rounds == 0 ? 1 : 0)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
+                .background(palette.tint.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.horizontal, 20)
             }
-
-            VStack(spacing: 6) {
-                ForEach(Self.scopeRows, id: \.lowerBound) { row in
-                    Picker("المدى", selection: Binding(get: { player.scopeIndex }, set: { player.setScope($0) })) {
-                        ForEach(row, id: \.self) { Text(Self.scopeLabels[$0]).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-            }
-            .padding(.horizontal, 20)
-
-            HStack(spacing: 10) {
-                Counter(title: "تكرار كل آية", value: player.repeatEach, palette: palette,
-                        onChange: player.setRepeatEach)
-                Counter(title: "تكرار المقطع", value: player.rounds, endless: player.rounds == 0, palette: palette,
-                        onChange: player.setRounds) {
-                    EndlessToggle(on: player.rounds == 0, palette: palette) {
-                        player.setRounds(player.rounds == 0 ? 1 : 0)
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
 
             if player.playing == nil {
                 Button {
@@ -78,6 +78,14 @@ struct RecitationSheet: View {
         }
         .padding(.vertical, 16)
         .environment(\.layoutDirection, .rightToLeft)
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(palette.muted)
+                .padding(.horizontal, 22)
+            content()
+        }
     }
 
     /// "Each āyah 3 times, the passage twice, to the end of the sūrah."
@@ -179,8 +187,8 @@ struct ReciterCard: View {
                     .font(.caption2.weight(selected ? .semibold : .regular))
                     .foregroundStyle(selected ? palette.ink : palette.muted)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .frame(width: 72)
+                    .lineLimit(2, reservesSpace: true)
+                    .frame(width: 72, alignment: .top)
             }
         }
         .buttonStyle(.plain)
@@ -309,31 +317,61 @@ private struct Counter<Extra: View>: View {
     private let range = 1...50
 
     var body: some View {
-        VStack(spacing: 4) {
-            HStack {
-                Text(title).font(.caption.weight(.semibold)).foregroundStyle(palette.accent)
-                Spacer()
-                extra()
-            }
-            .frame(height: 24)
-            .padding(.horizontal, 4)
-            HStack {
+        HStack(spacing: 10) {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(palette.ink)
+            Spacer(minLength: 4)
+            extra()
+            HStack(spacing: 0) {
                 Step(symbol: "minus", label: "أقل", enabled: !endless && value > range.lowerBound, palette: palette) {
                     onChange(max(range.lowerBound, value - 1))
                 }
-                Spacer()
                 Text(endless ? "∞" : numeral(value))
-                    .font(.system(size: 26, weight: .bold)).foregroundStyle(palette.accent)
+                    .font(.system(size: 20, weight: .bold)).foregroundStyle(palette.accent)
                     .contentTransition(.numericText(value: Double(endless ? 0 : value)))
                     .animation(.snappy, value: value)
-                Spacer()
+                    .frame(width: 40)
                 Step(symbol: "plus", label: "أكثر", enabled: endless || value < range.upperBound, palette: palette) {
                     onChange(endless ? range.lowerBound : min(range.upperBound, value + 1))
                 }
             }
         }
-        .padding(8)
-        .background(palette.tint.opacity(0.6), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
+    }
+}
+
+/**
+ How far a recitation runs, in one even bar: all seven choices the same width, and the chosen one
+ on a green capsule that slides to it.
+ */
+private struct ScopeBar: View {
+    let labels: [String]
+    let selected: Int
+    let palette: Palette
+    let onSelect: (Int) -> Void
+    @Namespace private var glide
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(labels.indices, id: \.self) { i in
+                let on = i == selected
+                Button { onSelect(i) } label: {
+                    Text(labels[i])
+                        .font(.footnote.weight(on ? .bold : .medium))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundStyle(on ? Color.mushafGold : palette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background {
+                            if on { Capsule().fill(Color.mushafGreen).matchedGeometryEffect(id: "chosen", in: glide) }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(palette.tint.opacity(0.6), in: Capsule())
+        .animation(.spring(response: 0.34, dampingFraction: 0.8), value: selected)
     }
 }
 
@@ -389,10 +427,11 @@ private struct EndlessToggle: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "infinity")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(on ? Color.mushafGold : palette.accent)
-                .frame(width: 26, height: 26)
-                .background(on ? Color.mushafGreen : .clear, in: Circle())
+                .frame(width: 36, height: 36)
+                .background(on ? Color.mushafGreen : palette.raised, in: Circle())
+                .animation(.snappy, value: on)
         }
         .buttonStyle(.plain)
         .help("بلا توقف")
